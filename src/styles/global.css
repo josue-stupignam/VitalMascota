@@ -330,38 +330,6 @@ body {
   background: rgba(255, 255, 255, 0.32);
 }
 
-.pet-family {
-  margin-top: 14px;
-  padding-top: 12px;
-  border-top: 1px solid rgba(255, 255, 255, 0.2);
-}
-
-.pet-family .section-label {
-  color: rgba(255, 255, 255, 0.7);
-}
-
-.family-avatars {
-  display: flex;
-  gap: 8px;
-}
-
-.family-member {
-  font-size: 1.6rem;
-  width: 40px;
-  height: 40px;
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  background: rgba(255, 255, 255, 0.15);
-  border-radius: 50%;
-  cursor: pointer;
-  transition: transform 0.2s;
-}
-
-.family-member:hover {
-  transform: scale(1.15);
-}
-
 /* ─── Timeline / Event Feed ──────────────────────────────────────────────── */
 
 .timeline {

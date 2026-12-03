@@ -30,8 +30,19 @@ function MapController({ userPosition, selectedClinic, markerRefs }) {
   const map = useMap();
 
   useEffect(() => {
-    const temporizador = setTimeout(() => map.invalidateSize(), 150);
-    return () => clearTimeout(temporizador);
+    const t1 = setTimeout(() => map.invalidateSize(), 120);
+    const t2 = setTimeout(() => map.invalidateSize(), 450);
+    const container = map.getContainer();
+    let observer = null;
+    if (typeof ResizeObserver !== 'undefined' && container) {
+      observer = new ResizeObserver(() => map.invalidateSize());
+      observer.observe(container);
+    }
+    return () => {
+      clearTimeout(t1);
+      clearTimeout(t2);
+      if (observer) observer.disconnect();
+    };
   }, [map]);
 
   useEffect(() => {
@@ -95,7 +106,8 @@ export default function MapWidget({
       >
         <TileLayer
           attribution='&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-          url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
+          url="https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+          maxZoom={19}
         />
 
         <MapController

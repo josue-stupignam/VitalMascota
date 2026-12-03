@@ -15,6 +15,8 @@ const OVERPASS_ENDPOINTS = [
   'https://overpass.private.coffee/api/interpreter',
 ];
 const TIEMPO_POR_INTENTO = 9000;
+const MAX_ENRIQUECER_AUTO = 8;
+const cacheDirecciones = new Map();
 
 function distanciaKm(lat1, lng1, lat2, lng2) {
   const R = 6371;
@@ -33,8 +35,74 @@ function evaluarEstadoHorario(openingHours) {
   const limpio = String(openingHours).trim();
   if (/24\s*\/\s*7/i.test(limpio) || /24\s*hrs?/i.test(limpio)) return true;
   if (/^(off|closed|cerrado)$/i.test(limpio)) return false;
-  // Horarios complejos sin evaluación de hora local: mostrar como neutro para no confundir en urgencias
   return null;
+}
+
+function formatearDireccionOsm(tags = {}) {
+  const completa = tags['addr:full'] || tags.address || tags['contact:address'];
+  if (completa) return String(completa).trim();
+
+  const calle = tags['addr:street'] || tags['contact:street'] || tags['addr:place'] || '';
+  const numero = tags['addr:housenumber'] || tags['contact:housenumber'] || '';
+  const lineaCalle = [calle, numero].filter(Boolean).join(' ').trim();
+  const colonia =
+    tags['addr:suburb'] ||
+    tags['addr:neighbourhood'] ||
+    tags['addr:quarter'] ||
+    tags['addr:district'] ||
+    '';
+  const ciudad =
+    tags['addr:city'] || tags['addr:town'] || tags['addr:municipality'] || tags['addr:village'] || '';
+  const cp = tags['addr:postcode'] || '';
+
+  const partes = [lineaCalle, colonia, ciudad].filter(Boolean);
+  if (partes.length === 0 && cp) return `C.P. ${cp}`;
+  return partes.join(', ');
+}
+
+function formatearDireccionNominatim(address = {}, displayName = '') {
+  const calle =
+    address.road || address.pedestrian || address.footway || address.residential || address.path || '';
+  const numero = address.house_number || '';
+  const lineaCalle = [calle, numero].filter(Boolean).join(' ').trim();
+  const colonia =
+    address.suburb ||
+    address.neighbourhood ||
+    address.quarter ||
+    address.city_district ||
+    address.borough ||
+    '';
+  const ciudad = address.city || address.town || address.municipality || address.village || '';
+
+  const partes = [lineaCalle, colonia, ciudad].filter(Boolean);
+  if (partes.length > 0) return partes.join(', ');
+  if (displayName) {
+    return displayName
+      .split(',')
+      .slice(0, 3)
+      .map((s) => s.trim())
+      .filter(Boolean)
+      .join(', ');
+  }
+  return '';
+}
+
+function esperar(ms, signal) {
+  return new Promise((resolve) => {
+    if (signal?.aborted) {
+      resolve();
+      return;
+    }
+    const timer = setTimeout(resolve, ms);
+    signal?.addEventListener(
+      'abort',
+      () => {
+        clearTimeout(timer);
+        resolve();
+      },
+      { once: true }
+    );
+  });
 }
 
 async function pedirJson(url, opciones, signal) {
@@ -51,6 +119,19 @@ async function pedirJson(url, opciones, signal) {
     clearTimeout(temporizador);
     signal.removeEventListener('abort', abortarExterno);
   }
+}
+
+async function resolverDireccionInversa(lat, lng, signal) {
+  const clave = `${lat.toFixed(4)},${lng.toFixed(4)}`;
+  if (cacheDirecciones.has(clave)) return cacheDirecciones.get(clave);
+
+  const url =
+    'https://nominatim.openstreetmap.org/reverse' +
+    `?format=jsonv2&addressdetails=1&zoom=18&lat=${lat}&lon=${lng}`;
+  const data = await pedirJson(url, { headers: { Accept: 'application/json' } }, signal);
+  const texto = formatearDireccionNominatim(data?.address, data?.display_name);
+  if (texto) cacheDirecciones.set(clave, texto);
+  return texto;
 }
 
 async function consultarOverpass(lat, lng, radioMetros, signal) {
@@ -112,19 +193,31 @@ function mapearOverpass(elementos, lat, lng, radioKm) {
       const clave = `${elLat.toFixed(5)},${elLng.toFixed(5)}`;
       if (vistas.has(clave)) return null;
       vistas.add(clave);
-      const horario = el.tags?.opening_hours || '';
+
+      const tags = el.tags || {};
+      const nombre = tags.name || tags['name:es'] || tags.brand || tags.operator || '';
+      const telefono = tags.phone || tags['contact:phone'] || '';
+      const direccionTag = formatearDireccionOsm(tags);
+
+      // Descartar puntos huérfanos sin nombre, sin dirección ni teléfono
+      if (!nombre && !direccionTag && !telefono) return null;
+
+      const dist = distanciaKm(lat, lng, elLat, elLng);
+      const cacheKey = `${elLat.toFixed(4)},${elLng.toFixed(4)}`;
+      const direccionFinal = direccionTag || cacheDirecciones.get(cacheKey) || '';
+      const horario = tags.opening_hours || '';
+
       return {
         id: `${el.type}-${el.id}`,
-        nombre: el.tags?.name || 'Veterinaria sin nombre',
+        nombre: nombre || 'Clínica veterinaria',
         lat: elLat,
         lng: elLng,
-        direccion: el.tags?.['addr:street']
-          ? `${el.tags['addr:street']} ${el.tags['addr:housenumber'] || ''}`.trim()
-          : 'Dirección no disponible',
-        telefono: el.tags?.phone || el.tags?.['contact:phone'] || 'Teléfono no disponible',
+        direccion: direccionFinal || `A ${dist.toFixed(1)} km · Toca Ruta para indicaciones`,
+        sinDireccion: !direccionFinal,
+        telefono: telefono || 'Teléfono no disponible',
         abierto: evaluarEstadoHorario(horario),
         horario,
-        distanciaKm: distanciaKm(lat, lng, elLat, elLng),
+        distanciaKm: dist,
       };
     })
     .filter(Boolean)
@@ -145,12 +238,14 @@ function mapearNominatim(resultados, lat, lng, radioKm) {
       vistas.add(clave);
       const distancia = distanciaKm(lat, lng, elLat, elLng);
       if (distancia > radioKm + 0.5) return null;
+      const direccion = formatearDireccionNominatim(r.address, r.display_name);
       return {
         id: `nominatim-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
         nombre: r.name || (r.display_name || 'Veterinaria').split(',')[0],
         lat: elLat,
         lng: elLng,
-        direccion: r.display_name || 'Dirección no disponible',
+        direccion: direccion || `A ${distancia.toFixed(1)} km · Toca Ruta para indicaciones`,
+        sinDireccion: !direccion,
         telefono: 'Teléfono no disponible',
         abierto: null,
         horario: '',
@@ -177,6 +272,37 @@ export default function EmergencyMap() {
   const [usandoRespaldo, setUsandoRespaldo] = useState(false);
   const [avisoUbicacion, setAvisoUbicacion] = useState('');
   const peticionRef = useRef(null);
+  const enriquecimientoRef = useRef(null);
+
+  const enriquecerDirecciones = useCallback(async (lista) => {
+    if (enriquecimientoRef.current) enriquecimientoRef.current.abort();
+    const pendientes = lista.filter((c) => c.sinDireccion).slice(0, MAX_ENRIQUECER_AUTO);
+    if (pendientes.length === 0) return;
+
+    const controller = new AbortController();
+    enriquecimientoRef.current = controller;
+
+    for (const clinica of pendientes) {
+      if (controller.signal.aborted) break;
+      try {
+        const direccion = await resolverDireccionInversa(
+          clinica.lat,
+          clinica.lng,
+          controller.signal
+        );
+        if (direccion && !controller.signal.aborted) {
+          setClinicas((actuales) =>
+            actuales.map((item) =>
+              item.id === clinica.id ? { ...item, direccion, sinDireccion: false } : item
+            )
+          );
+        }
+      } catch (err) {
+        if (controller.signal.aborted) break;
+      }
+      await esperar(650, controller.signal);
+    }
+  }, []);
 
   const solicitarGps = useCallback(() => {
     if (!navigator.geolocation) {
@@ -209,69 +335,74 @@ export default function EmergencyMap() {
     solicitarGps();
   }, [solicitarGps]);
 
-  const fetchVets = useCallback(async (lat, lng, radio) => {
-    setIsSearching(true);
-    setErrorMsg(null);
+  const fetchVets = useCallback(
+    async (lat, lng, radio) => {
+      setIsSearching(true);
+      setErrorMsg(null);
 
-    if (peticionRef.current) peticionRef.current.abort();
-    const controller = new AbortController();
-    peticionRef.current = controller;
-
-    try {
-      let encontradas = [];
-      let fuente = 'overpass';
+      if (peticionRef.current) peticionRef.current.abort();
+      if (enriquecimientoRef.current) enriquecimientoRef.current.abort();
+      const controller = new AbortController();
+      peticionRef.current = controller;
 
       try {
-        const elementos = await consultarOverpass(lat, lng, radio * 1000, controller.signal);
-        encontradas = mapearOverpass(elementos, lat, lng, radio);
-      } catch (error) {
-        if (controller.signal.aborted) throw error;
-        console.warn('Overpass no disponible, probando Nominatim:', error.message);
-      }
+        let encontradas = [];
+        let fuente = 'overpass';
 
-      if (encontradas.length === 0 && !controller.signal.aborted) {
         try {
-          const resultados = await consultarNominatim(lat, lng, radio, controller.signal);
-          encontradas = mapearNominatim(resultados, lat, lng, radio);
-          fuente = 'nominatim';
+          const elementos = await consultarOverpass(lat, lng, radio * 1000, controller.signal);
+          encontradas = mapearOverpass(elementos, lat, lng, radio);
         } catch (error) {
           if (controller.signal.aborted) throw error;
-          console.warn('Nominatim no disponible:', error.message);
+          console.warn('Overpass no disponible, probando Nominatim:', error.message);
         }
-      }
 
-      if (encontradas.length > 0) {
-        setClinicas(encontradas);
-        setUsandoRespaldo(false);
-        setSelectedClinicId(null);
-        setErrorMsg(
-          fuente === 'nominatim'
-            ? 'Resultados de OpenStreetMap sin horarios ni teléfonos. Confirma antes de acudir.'
-            : null
-        );
-      } else {
+        if (encontradas.length === 0 && !controller.signal.aborted) {
+          try {
+            const resultados = await consultarNominatim(lat, lng, radio, controller.signal);
+            encontradas = mapearNominatim(resultados, lat, lng, radio);
+            fuente = 'nominatim';
+          } catch (error) {
+            if (controller.signal.aborted) throw error;
+            console.warn('Nominatim no disponible:', error.message);
+          }
+        }
+
+        if (encontradas.length > 0) {
+          setClinicas(encontradas);
+          setUsandoRespaldo(false);
+          setSelectedClinicId(null);
+          setErrorMsg(
+            fuente === 'nominatim'
+              ? 'Resultados de OpenStreetMap sin horarios ni teléfonos. Confirma antes de acudir.'
+              : null
+          );
+          enriquecerDirecciones(encontradas);
+        } else {
+          setClinicas(clinicasCercanas);
+          setUsandoRespaldo(true);
+          setSelectedClinicId(null);
+          setErrorMsg(
+            `No se encontraron veterinarias en ${radio} km. Mostrando clínicas de referencia.`
+          );
+        }
+      } catch (error) {
+        if (error.name === 'AbortError' && peticionRef.current !== controller) return;
+        console.error('Error buscando veterinarias:', error);
         setClinicas(clinicasCercanas);
         setUsandoRespaldo(true);
-        setSelectedClinicId(null);
         setErrorMsg(
-          `No se encontraron veterinarias en ${radio} km. Mostrando clínicas de referencia.`
+          error.name === 'AbortError'
+            ? 'La búsqueda tardó demasiado. Mostrando clínicas de referencia.'
+            : 'El servicio de mapas no respondió. Mostrando clínicas de referencia.'
         );
+      } finally {
+        if (peticionRef.current === controller) peticionRef.current = null;
+        setIsSearching(false);
       }
-    } catch (error) {
-      if (error.name === 'AbortError' && peticionRef.current !== controller) return;
-      console.error('Error buscando veterinarias:', error);
-      setClinicas(clinicasCercanas);
-      setUsandoRespaldo(true);
-      setErrorMsg(
-        error.name === 'AbortError'
-          ? 'La búsqueda tardó demasiado. Mostrando clínicas de referencia.'
-          : 'El servicio de mapas no respondió. Mostrando clínicas de referencia.'
-      );
-    } finally {
-      if (peticionRef.current === controller) peticionRef.current = null;
-      setIsSearching(false);
-    }
-  }, []);
+    },
+    [enriquecerDirecciones]
+  );
 
   useEffect(() => {
     if (gpsListo) fetchVets(location.lat, location.lng, radioKm);
@@ -280,6 +411,7 @@ export default function EmergencyMap() {
   useEffect(
     () => () => {
       if (peticionRef.current) peticionRef.current.abort();
+      if (enriquecimientoRef.current) enriquecimientoRef.current.abort();
     },
     []
   );
@@ -314,11 +446,31 @@ export default function EmergencyMap() {
     }
   };
 
-  const handleSelectClinic = (id, { fromMap = false } = {}) => {
+  const handleSelectClinic = async (id, { fromMap = false } = {}) => {
     setSelectedClinicId(id);
     if (fromMap) {
       const card = document.getElementById(`clinic-card-${id}`);
       if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+    const elegida = clinicas.find((c) => c.id === id);
+    if (elegida?.sinDireccion) {
+      const controller = new AbortController();
+      try {
+        const direccion = await resolverDireccionInversa(
+          elegida.lat,
+          elegida.lng,
+          controller.signal
+        );
+        if (direccion) {
+          setClinicas((actuales) =>
+            actuales.map((item) =>
+              item.id === id ? { ...item, direccion, sinDireccion: false } : item
+            )
+          );
+        }
+      } catch (err) {
+        // Silencioso si falla bajo demanda
+      }
     }
   };
 
@@ -359,7 +511,11 @@ export default function EmergencyMap() {
             aria-label="Buscar zona o colonia"
           />
         </div>
-        <button type="submit" className="btn btn-ghost" disabled={buscandoZona || !busquedaZona.trim()}>
+        <button
+          type="submit"
+          className="btn btn-ghost"
+          disabled={buscandoZona || !busquedaZona.trim()}
+        >
           {buscandoZona ? 'Buscando…' : 'Ir'}
         </button>
       </form>
@@ -418,7 +574,9 @@ export default function EmergencyMap() {
       <div className="clinic-list">
         <div className="clinic-list-header">
           <h3 className="section-title">
-            {usandoRespaldo ? 'Clínicas de referencia' : `Clínicas cercanas (${clinicasVisibles.length})`}
+            {usandoRespaldo
+              ? 'Clínicas de referencia'
+              : `Clínicas cercanas (${clinicasVisibles.length})`}
           </h3>
           <button
             type="button"

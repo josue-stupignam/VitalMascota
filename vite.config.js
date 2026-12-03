@@ -51,10 +51,13 @@ export default defineConfig({
             },
           },
           {
-            urlPattern: /^https:\/\/.*tile\.openstreetmap\.org\/.*/i,
+            urlPattern: /^https:\/\/([a-z]\.)?tile\.openstreetmap\.org\/.*/i,
             handler: 'CacheFirst',
             options: {
-              cacheName: 'map-tiles',
+              cacheName: 'map-tiles-v2',
+              cacheableResponse: {
+                statuses: [0, 200],
+              },
               expiration: {
                 maxEntries: 200,
                 maxAgeSeconds: 60 * 60 * 24 * 30, // 30 días
