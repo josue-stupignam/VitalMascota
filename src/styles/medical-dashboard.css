@@ -566,3 +566,67 @@
   max-height: 96px;
   overflow-y: auto;
 }
+
+
+/* Búsqueda y acciones de registros médicos */
+.record-search {
+  position: relative;
+  display: flex;
+  align-items: center;
+  margin-bottom: 12px;
+}
+
+.record-search-icon {
+  position: absolute;
+  left: 12px;
+  color: var(--color-text-secondary);
+  pointer-events: none;
+}
+
+.record-search-input {
+  padding-left: 36px;
+}
+
+.record-right {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.record-actions {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-record-apply {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-success);
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  font-family: inherit;
+  font-size: 0.74rem;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background-color 0.2s ease, color 0.2s ease;
+}
+
+.btn-record-apply:hover {
+  background: var(--color-success);
+  color: #ffffff;
+}
+
+@media (max-width: 640px) {
+  .record-right {
+    width: 100%;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+  }
+}

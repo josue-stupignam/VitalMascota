@@ -11,6 +11,7 @@ import PublicEmergencyProfile from './pages/PublicEmergencyProfile';
 import SitterView from './pages/SitterView';
 import Profile from './pages/Profile';
 import NotFound from './pages/NotFound';
+import ToastContainer from './components/ui/ToastContainer';
 import { useAuth } from './context/AuthContext';
 import { usePet } from './context/PetContext';
 import useTheme from './hooks/useTheme';
@@ -37,7 +38,7 @@ export default function App() {
         <Route path="/login" element={<AuthView />} />
 
         {/* Rutas públicas de emergencia y cuidador (no requieren login) */}
-        <Route path="/emergencia/:petId" element={<PublicEmergencyProfile />} />
+        <Route path="/emergencia/:token" element={<PublicEmergencyProfile />} />
         <Route path="/sitter/:token" element={<SitterView />} />
 
         {/* Rutas protegidas (requieren login, validado por ProtectedRoute) */}
@@ -83,6 +84,7 @@ export default function App() {
       </Routes>
 
       {showNavbar && <Navbar theme={theme} onToggleTheme={toggleTheme} />}
+      <ToastContainer />
     </div>
   );
 }

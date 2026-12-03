@@ -5,6 +5,18 @@ export function getTodayLocalDate(date = new Date()) {
   return `${anio}-${mes}-${dia}`;
 }
 
+export function getHoraLocal(date = new Date()) {
+  const horas = String(date.getHours()).padStart(2, '0');
+  const minutos = String(date.getMinutes()).padStart(2, '0');
+  return `${horas}:${minutos}`;
+}
+
+export function sumarDiasLocal(dias, baseDate = new Date()) {
+  const copia = new Date(baseDate.getFullYear(), baseDate.getMonth(), baseDate.getDate());
+  copia.setDate(copia.getDate() + Math.max(0, Number(dias) || 0));
+  return getTodayLocalDate(copia);
+}
+
 export function esFechaFutura(fecha) {
   if (!fecha) return false;
   return fecha > getTodayLocalDate();

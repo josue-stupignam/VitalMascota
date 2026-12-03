@@ -2,12 +2,21 @@ import React, { createContext, useContext, useState, useEffect, useMemo, useCall
 import { useAuth } from './AuthContext';
 import { useUser } from './UserContext';
 import { db } from '../firebaseConfig';
-import { collection, query, where, onSnapshot, doc, addDoc, updateDoc, deleteDoc } from 'firebase/firestore';
+import {
+  collection,
+  query,
+  where,
+  onSnapshot,
+  doc,
+  addDoc,
+  updateDoc,
+  deleteDoc,
+} from 'firebase/firestore';
 import { clinicasCercanas } from '../data/mockData';
 import CryptoJS from 'crypto-js';
 import { CRYPTO_SECRET } from '../lib/cryptoSecret';
 import { TALLAS } from '../lib/pets';
-import { getTodayLocalDate } from '../lib/fechas';
+import { getTodayLocalDate, getHoraLocal } from '../lib/fechas';
 
 const encryptData = (data) => {
   return CryptoJS.AES.encrypt(JSON.stringify(data), CRYPTO_SECRET).toString();
@@ -35,7 +44,6 @@ export function PetProvider({ children }) {
   const familiaEfectiva =
     profile?.familyId && user && profile.familyId !== user.uid ? profile.familyId : null;
 
-  // Caché en memoria / almacenamiento local para evitar pantallas en blanco durante la conexión inicial
   const getInitialCache = () => {
     if (!user) return [];
     try {
@@ -151,45 +159,74 @@ export function PetProvider({ children }) {
   }, [user, familiaEfectiva]);
 
   // ── Funciones de Mutación (Firestore) ────────────────────────────────
-  const addPet = useCallback(async (petData) => {
-    if (!user) return;
-    
-    const initialMedico = {
-      veterinario: '', clinica: '', telefono: '', proximaCita: '',
-      alergias: [], vacunas: [], cirugias: [],
-      historialPeso: petData.peso ? [{ mes: new Date().toLocaleString('es', { month: 'short' }), peso: Number(petData.peso) || 0 }] : []
-    };
+  const addPet = useCallback(
+    async (petData) => {
+      if (!user) return;
 
-    const newPetData = {
-      ...petData,
-      userId: user.uid,
-      familyId: familiaEfectiva || user.uid,
-      estado: 'saludable',
-      eventos: [],
-      inventario: [], // Para InventoryModule
-      tareas: petData.tareas || [],
-      medico: encryptData(initialMedico), // Cifrar desde el inicio
-    };
-    
-    try {
-      const docRef = await addDoc(collection(db, 'pets'), newPetData);
-      setActivePetId(docRef.id);
-      return docRef.id;
-    } catch (error) {
-      console.error("Error al agregar mascota:", error);
-      throw new Error(
-        'No se pudo guardar la mascota. Revisa tu conexión e inténtalo de nuevo (si la foto es muy grande, quítala).'
-      );
-    }
-  }, [user, familiaEfectiva]);
+      const hoy = getTodayLocalDate();
+      const pesoInicial = Number(petData.peso) || 0;
+      const initialMedico = {
+        veterinario: '',
+        clinica: '',
+        telefono: '',
+        proximaCita: '',
+        alergias: [],
+        vacunas: [],
+        cirugias: [],
+        registros: [],
+        historialPeso: pesoInicial > 0 ? [{ fecha: hoy, peso: pesoInicial }] : [],
+      };
 
-  const removePet = useCallback(async (id) => {
-    try {
-      await deleteDoc(doc(db, 'pets', id));
-    } catch (error) {
-      console.error("Error eliminando mascota:", error);
-    }
-  }, []);
+      const newPetData = {
+        ...petData,
+        userId: user.uid,
+        familyId: familiaEfectiva || user.uid,
+        estado: 'saludable',
+        eventos: [],
+        inventario: [],
+        tareas: petData.tareas || [],
+        medico: encryptData(initialMedico),
+      };
+
+      try {
+        const docRef = await addDoc(collection(db, 'pets'), newPetData);
+        setActivePetId(docRef.id);
+        return docRef.id;
+      } catch (error) {
+        console.error('Error al agregar mascota:', error);
+        throw new Error(
+          'No se pudo guardar la mascota. Revisa tu conexión e inténtalo de nuevo (si la foto es muy grande, quítala).'
+        );
+      }
+    },
+    [user, familiaEfectiva]
+  );
+
+  const removePet = useCallback(
+    async (id) => {
+      const pet = pets.find((p) => p.id === id);
+      const accesos = Array.isArray(pet?.accesos) ? pet.accesos : [];
+
+      // Limpiar enlaces públicos antes de borrar la mascota para validar permisos en reglas.
+      if (accesos.length > 0) {
+        await Promise.allSettled(
+          accesos.map((acceso) => {
+            if (!acceso?.token) return Promise.resolve();
+            const coleccion = acceso.tipo === 'cuidador' ? 'sitterLinks' : 'emergencyLinks';
+            return deleteDoc(doc(db, coleccion, acceso.token));
+          })
+        );
+      }
+
+      try {
+        await deleteDoc(doc(db, 'pets', id));
+      } catch (error) {
+        console.error('Error eliminando mascota:', error);
+        throw error;
+      }
+    },
+    [pets]
+  );
 
   useEffect(() => {
     const refrescarFecha = () => setHoyLocal(getTodayLocalDate());
@@ -206,33 +243,59 @@ export function PetProvider({ children }) {
     };
   }, []);
 
-  const toggleTarea = useCallback(async (tareaId) => {
-    if (!activePetId) return;
-    const activePetData = pets.find(p => p.id === activePetId);
-    if (!activePetData) return;
+  const toggleTarea = useCallback(
+    async (tareaId) => {
+      if (!activePetId) return;
+      const activePetData = pets.find((p) => p.id === activePetId);
+      if (!activePetData) return;
 
-    const hoy = getTodayLocalDate();
-    const nuevasTareas = (activePetData.tareas || []).map(t => {
-      if (t.id !== tareaId) return t;
-      const completadaHoy = t.lastCompletedDate === hoy;
-      return {
-        ...t,
-        lastCompletedDate: completadaHoy ? null : hoy,
-        completada: !completadaHoy,
-      };
-    });
+      const hoy = getTodayLocalDate();
+      const hora = getHoraLocal();
+      const autor = profile?.nombre || user?.displayName || user?.email || 'Integrante';
+      let tareaCompletada = null;
 
-    try {
-      await updateDoc(doc(db, 'pets', activePetId), { tareas: nuevasTareas });
-    } catch (error) {
-      console.error("Error al actualizar tarea:", error);
-    }
-  }, [activePetId, pets]);
+      const nuevasTareas = (activePetData.tareas || []).map((t) => {
+        if (t.id !== tareaId) return t;
+        const completadaHoy = t.lastCompletedDate === hoy;
+        if (!completadaHoy) tareaCompletada = t;
+        return {
+          ...t,
+          lastCompletedDate: completadaHoy ? null : hoy,
+          completada: !completadaHoy,
+          completedBy: completadaHoy ? null : autor,
+          completedAt: completadaHoy ? null : hora,
+        };
+      });
+
+      const patch = { tareas: nuevasTareas };
+      if (tareaCompletada) {
+        const nuevosEventos = [
+          {
+            id: `ev-${Date.now()}`,
+            tipo: 'rutina',
+            fecha: hoy,
+            tiempo: `${hora} · ${autor}`,
+            mensaje: `Rutina completada: ${tareaCompletada.tarea}`,
+          },
+          ...(activePetData.eventos || []),
+        ].slice(0, 30);
+        patch.eventos = nuevosEventos;
+      }
+
+      try {
+        await updateDoc(doc(db, 'pets', activePetId), patch);
+      } catch (error) {
+        console.error('Error al actualizar tarea:', error);
+        throw error;
+      }
+    },
+    [activePetId, pets, profile?.nombre, user]
+  );
 
   // Al cambiar el día, las rutinas vuelven a "por hacer" también en Firestore.
   useEffect(() => {
     if (!activePetId) return;
-    const activePetData = pets.find(p => p.id === activePetId);
+    const activePetData = pets.find((p) => p.id === activePetId);
     if (!activePetData) return;
     const lista = activePetData.tareas || [];
     const requiereReinicio = lista.some(
@@ -240,72 +303,123 @@ export function PetProvider({ children }) {
     );
     if (!requiereReinicio) return;
 
-    const reiniciadas = lista.map((t) => ({
-      ...t,
-      completada: t.lastCompletedDate === hoyLocal,
-    }));
+    const reiniciadas = lista.map((t) => {
+      const esHoy = t.lastCompletedDate === hoyLocal;
+      return {
+        ...t,
+        completada: esHoy,
+        completedBy: esHoy ? t.completedBy || null : null,
+        completedAt: esHoy ? t.completedAt || null : null,
+      };
+    });
 
     updateDoc(doc(db, 'pets', activePetId), { tareas: reiniciadas }).catch((error) => {
       console.error('Error al reiniciar rutinas diarias:', error);
     });
   }, [activePetId, hoyLocal, pets]);
 
-  const updateActivePetMedico = useCallback(async (updater) => {
-    if (!activePetId) return;
-    const activePetData = pets.find(p => p.id === activePetId);
-    if (!activePetData) return;
-    if (activePetData.medicoError) {
-      throw new Error('No se pudo descifrar el expediente. Recarga la página antes de guardar para no perder datos.');
-    }
+  const updateActivePetMedico = useCallback(
+    async (updater, extraPetPatch = null) => {
+      if (!activePetId) return;
+      const activePetData = pets.find((p) => p.id === activePetId);
+      if (!activePetData) return;
+      if (activePetData.medicoError) {
+        throw new Error(
+          'No se pudo descifrar el expediente. Recarga la página antes de guardar para no perder datos.'
+        );
+      }
 
-    const nuevoMedico = typeof updater === 'function' 
-      ? updater(activePetData.medico || {}) 
-      : { ...(activePetData.medico || {}), ...updater };
+      const nuevoMedico =
+        typeof updater === 'function'
+          ? updater(activePetData.medico || {})
+          : { ...(activePetData.medico || {}), ...updater };
 
-    try {
-      // Ciframos antes de enviar a Firestore
-      await updateDoc(doc(db, 'pets', activePetId), { medico: encryptData(nuevoMedico) });
-    } catch (error) {
-      console.error("Error actualizando perfil médico:", error);
-    }
-  }, [activePetId, pets]);
+      try {
+        const payload = {
+          ...(extraPetPatch || {}),
+          medico: encryptData(nuevoMedico),
+        };
+        await updateDoc(doc(db, 'pets', activePetId), payload);
+      } catch (error) {
+        console.error('Error actualizando perfil médico:', error);
+        throw error;
+      }
+    },
+    [activePetId, pets]
+  );
 
-  const updatePet = useCallback(async (patch) => {
-    if (!activePetId) return;
-    try {
-      await updateDoc(doc(db, 'pets', activePetId), patch);
-    } catch (error) {
-      console.error('Error actualizando la mascota:', error);
-    }
-  }, [activePetId]);
+  const updatePet = useCallback(
+    async (patch) => {
+      if (!activePetId) return;
+      try {
+        await updateDoc(doc(db, 'pets', activePetId), patch);
+      } catch (error) {
+        console.error('Error actualizando la mascota:', error);
+        throw error;
+      }
+    },
+    [activePetId]
+  );
 
-  const addInventoryItem = useCallback(async (item) => {
-    if (!activePetId) return;
-    const activePetData = pets.find(p => p.id === activePetId);
-    if (!activePetData) return;
+  const addInventoryItem = useCallback(
+    async (item) => {
+      if (!activePetId) return;
+      const activePetData = pets.find((p) => p.id === activePetId);
+      if (!activePetData) return;
 
-    const newInventory = [...(activePetData.inventario || []), { ...item, id: Date.now().toString() }];
-    
-    try {
-      await updateDoc(doc(db, 'pets', activePetId), { inventario: newInventory });
-    } catch (error) {
-      console.error("Error agregando insumo:", error);
-    }
-  }, [activePetId, pets]);
+      const newInventory = [
+        ...(activePetData.inventario || []),
+        { ...item, id: item.id || Date.now().toString() },
+      ];
 
-  const removeInventoryItem = useCallback(async (itemId) => {
-    if (!activePetId) return;
-    const activePetData = pets.find(p => p.id === activePetId);
-    if (!activePetData) return;
+      try {
+        await updateDoc(doc(db, 'pets', activePetId), { inventario: newInventory });
+      } catch (error) {
+        console.error('Error agregando insumo:', error);
+        throw error;
+      }
+    },
+    [activePetId, pets]
+  );
 
-    const newInventory = (activePetData.inventario || []).filter(item => item.id !== itemId);
-    
-    try {
-      await updateDoc(doc(db, 'pets', activePetId), { inventario: newInventory });
-    } catch (error) {
-      console.error("Error eliminando insumo:", error);
-    }
-  }, [activePetId, pets]);
+  const updateInventoryItem = useCallback(
+    async (itemId, updater) => {
+      if (!activePetId) return;
+      const activePetData = pets.find((p) => p.id === activePetId);
+      if (!activePetData) return;
+
+      const newInventory = (activePetData.inventario || []).map((item) => {
+        if (item.id !== itemId) return item;
+        return typeof updater === 'function' ? updater(item) : { ...item, ...updater };
+      });
+
+      try {
+        await updateDoc(doc(db, 'pets', activePetId), { inventario: newInventory });
+      } catch (error) {
+        console.error('Error actualizando insumo:', error);
+        throw error;
+      }
+    },
+    [activePetId, pets]
+  );
+
+  const removeInventoryItem = useCallback(
+    async (itemId) => {
+      if (!activePetId) return;
+      const activePetData = pets.find((p) => p.id === activePetId);
+      if (!activePetData) return;
+
+      const newInventory = (activePetData.inventario || []).filter((item) => item.id !== itemId);
+
+      try {
+        await updateDoc(doc(db, 'pets', activePetId), { inventario: newInventory });
+      } catch (error) {
+        console.error('Error eliminando insumo:', error);
+        throw error;
+      }
+    },
+    [activePetId, pets]
+  );
 
   // ── Derivar datos de la mascota activa ─────────────────────────
   const activePet = useMemo(
@@ -349,6 +463,7 @@ export function PetProvider({ children }) {
     removePet,
     updateActivePetMedico,
     addInventoryItem,
+    updateInventoryItem,
     removeInventoryItem,
     mascota,
     eventos,

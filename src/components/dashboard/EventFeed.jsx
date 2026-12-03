@@ -1,8 +1,10 @@
-import React, { useMemo } from 'react';
+import React, { useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import {
   Activity,
   AlertTriangle,
   Bug,
+  ChevronRight,
   Clock,
   MessageSquare,
   Pill,
@@ -16,6 +18,8 @@ import { CATEGORIAS_REGISTRO, normalizarRegistros } from '../../lib/medico';
 import { formatearFecha } from '../../lib/fechas';
 import WeightChart from '../medical/WeightChart';
 import '../../styles/global.css';
+
+const LIMITE_INICIAL = 6;
 
 const ICONO_CATEGORIA = {
   Vacuna: Syringe,
@@ -38,6 +42,8 @@ function iconoEvento(ev) {
 
 export default function EventFeed({ eventos = [] }) {
   const { activePet } = usePet();
+  const navigate = useNavigate();
+  const [mostrarTodo, setMostrarTodo] = useState(false);
   const medico = activePet?.medico || {};
 
   const registros = useMemo(() => normalizarRegistros(medico), [medico]);
@@ -55,7 +61,7 @@ export default function EventFeed({ eventos = [] }) {
     }));
 
     const deEventos = (eventos || []).map((evento, index) => ({
-      id: `evento-${index}`,
+      id: evento.id || `evento-${index}`,
       fecha: evento.fecha || '',
       mensaje: evento.mensaje,
       detalle: evento.tiempo || 'Reciente',
@@ -72,6 +78,8 @@ export default function EventFeed({ eventos = [] }) {
     });
   }, [registros, eventos]);
 
+  const feedVisible = mostrarTodo ? feed : feed.slice(0, LIMITE_INICIAL);
+
   const resumen = useMemo(() => {
     const conteo = CATEGORIAS_REGISTRO.map((categoria) => ({
       categoria,
@@ -81,47 +89,92 @@ export default function EventFeed({ eventos = [] }) {
     return { conteo, mayor };
   }, [registros]);
 
+  const abrirExpediente = (categoria) => {
+    navigate('/perfil-medico', { state: { tab: 'registros', categoria } });
+  };
+
   return (
     <div className="card activity-card">
-      <h3 className="card-title">
-        <Clock size={18} /> Actividad reciente
-      </h3>
+      <div className="card-title-row">
+        <h3 className="card-title">
+          <Clock size={18} /> Actividad reciente
+        </h3>
+        {registros.length > 0 && (
+          <button
+            type="button"
+            className="activity-link"
+            onClick={() => navigate('/perfil-medico')}
+          >
+            Expediente <ChevronRight size={14} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       {feed.length === 0 ? (
         <p className="empty-hint">
-          Aún no hay actividad registrada. Aquí verás vacunas, pesos y comidas cuando los registres.
+          Aún no hay actividad registrada. Aquí verás vacunas, pesos y rutinas cuando los registres.
         </p>
       ) : (
-        <div className="timeline">
-          {feed.map((item) => {
-            const Icono = item.esRegistro
-              ? ICONO_CATEGORIA[item.categoria] || Activity
-              : iconoEvento(item);
-            return (
-              <div key={item.id} className="timeline-item">
-                <span className="timeline-icon">
-                  <Icono size={16} />
-                </span>
-                <div className="timeline-body">
-                  <p className="timeline-message">{item.mensaje}</p>
-                  <span className="timeline-time">
-                    {item.fecha ? formatearFecha(item.fecha) : item.detalle}
-                    {item.fecha && item.detalle ? ` • ${item.detalle}` : ''}
+        <>
+          <div className="timeline">
+            {feedVisible.map((item) => {
+              const Icono = item.esRegistro
+                ? ICONO_CATEGORIA[item.categoria] || Activity
+                : iconoEvento(item);
+              const content = (
+                <>
+                  <span className="timeline-icon">
+                    <Icono size={16} />
                   </span>
-                  {item.estado && (
-                    <span
-                      className={`status-pill ${
-                        item.estado === 'Aplicada' ? 'light-ok' : 'light-proximo'
-                      }`}
-                    >
-                      {item.estado}
+                  <div className="timeline-body">
+                    <p className="timeline-message">{item.mensaje}</p>
+                    <span className="timeline-time">
+                      {item.fecha ? formatearFecha(item.fecha) : item.detalle}
+                      {item.fecha && item.detalle ? ` • ${item.detalle}` : ''}
                     </span>
+                    {item.estado && (
+                      <span
+                        className={`status-pill ${
+                          item.estado === 'Aplicada' ? 'light-ok' : 'light-proximo'
+                        }`}
+                      >
+                        {item.estado}
+                      </span>
+                    )}
+                  </div>
+                  {item.esRegistro && (
+                    <ChevronRight size={15} className="timeline-chevron" aria-hidden="true" />
                   )}
+                </>
+              );
+
+              return item.esRegistro ? (
+                <button
+                  type="button"
+                  key={item.id}
+                  className="timeline-item timeline-item-clickable"
+                  onClick={() => abrirExpediente(item.categoria)}
+                >
+                  {content}
+                </button>
+              ) : (
+                <div key={item.id} className="timeline-item">
+                  {content}
                 </div>
-              </div>
-            );
-          })}
-        </div>
+              );
+            })}
+          </div>
+
+          {feed.length > LIMITE_INICIAL && (
+            <button
+              type="button"
+              className="btn-ghost activity-more"
+              onClick={() => setMostrarTodo((prev) => !prev)}
+            >
+              {mostrarTodo ? 'Ver menos' : `Ver toda la actividad (${feed.length})`}
+            </button>
+          )}
+        </>
       )}
 
       {resumen.conteo.length > 0 && (
@@ -129,7 +182,13 @@ export default function EventFeed({ eventos = [] }) {
           <h4 className="activity-subtitle">Resumen de registros</h4>
           <div className="activity-bars">
             {resumen.conteo.map((fila) => (
-              <div key={fila.categoria} className="activity-bar-row">
+              <button
+                type="button"
+                key={fila.categoria}
+                className="activity-bar-row activity-bar-btn"
+                onClick={() => abrirExpediente(fila.categoria)}
+                title={`Filtrar ${fila.categoria} en el expediente`}
+              >
                 <span className="activity-bar-label">{fila.categoria}</span>
                 <div className="activity-bar-track">
                   <div
@@ -138,7 +197,7 @@ export default function EventFeed({ eventos = [] }) {
                   />
                 </div>
                 <span className="activity-bar-total">{fila.total}</span>
-              </div>
+              </button>
             ))}
           </div>
         </div>

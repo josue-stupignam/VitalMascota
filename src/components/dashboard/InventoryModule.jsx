@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { Lightbulb, Package, Plus, Trash2 } from 'lucide-react';
+import { Lightbulb, Package, Pencil, Plus, RefreshCw, Trash2 } from 'lucide-react';
 import { usePet } from '../../context/PetContext';
+import { useToast } from '../../context/ToastContext';
 import Modal from '../ui/Modal';
 import {
   calcularDiasRestantes,
@@ -8,7 +9,8 @@ import {
   getPorcionDiaria,
   getTalla,
 } from '../../lib/pets';
-import { vibrateSuccess } from '../../lib/haptics';
+import { formatearFecha, sumarDiasLocal } from '../../lib/fechas';
+import { vibrate, vibrateSuccess } from '../../lib/haptics';
 import '../../styles/global.css';
 
 const ETIQUETA_ESTADO = {
@@ -19,8 +21,10 @@ const ETIQUETA_ESTADO = {
 };
 
 export default function InventoryModule() {
-  const { items, addInventoryItem, removeInventoryItem, activePet, pets } = usePet();
+  const { items, addInventoryItem, updateInventoryItem, removeInventoryItem, activePet } = usePet();
+  const { showToast } = useToast();
   const [isModalOpen, setIsModalOpen] = useState(false);
+  const [editandoId, setEditandoId] = useState(null);
 
   const [tipo, setTipo] = useState('alimento');
   const [nombre, setNombre] = useState('');
@@ -30,6 +34,7 @@ export default function InventoryModule() {
   const [porcionManual, setPorcionManual] = useState('');
   const [consumoOtro, setConsumoOtro] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
+  const [guardando, setGuardando] = useState(false);
 
   const tallaKey = activePet?.talla || 'mediana';
   const talla = getTalla(tallaKey);
@@ -44,6 +49,7 @@ export default function InventoryModule() {
 
   useEffect(() => {
     if (!isModalOpen) {
+      setEditandoId(null);
       setTipo('alimento');
       setNombre('');
       setCantidadKg('');
@@ -55,9 +61,71 @@ export default function InventoryModule() {
     }
   }, [isModalOpen]);
 
+  const abrirNuevo = () => {
+    setEditandoId(null);
+    setIsModalOpen(true);
+  };
+
+  const abrirEditar = (item) => {
+    setEditandoId(item.id);
+    setTipo(item.tipo === 'insumo' ? 'insumo' : 'alimento');
+    setNombre(item.nombre || '');
+    if (item.tipo === 'insumo') {
+      setCantidadOtro(String(item.total || ''));
+      setUnidadOtro(item.unidad || 'latas');
+      setConsumoOtro(String(item.porcionDiaria || ''));
+      setCantidadKg('');
+      setPorcionManual('');
+    } else {
+      setCantidadKg(item.total ? String(Number((item.total / 1000).toFixed(2))) : '');
+      setPorcionManual(item.porcionDiaria ? String(item.porcionDiaria) : '');
+      setCantidadOtro('');
+      setConsumoOtro('');
+    }
+    setErrorMsg('');
+    setIsModalOpen(true);
+  };
+
+  const reabastecer = async (item) => {
+    const dias = calcularDiasRestantes(item.total, item.porcionDiaria);
+    try {
+      await updateInventoryItem(item.id, {
+        diasRestantes: dias,
+        fechaActualizacion: new Date().toLocaleDateString('es-MX'),
+        actualizadoEn: new Date().toISOString(),
+      });
+      vibrateSuccess();
+      showToast(`"${item.nombre}" reabastecido (${dias} días)`);
+    } catch (err) {
+      showToast('No se pudo reabastecer el insumo.', { type: 'error' });
+    }
+  };
+
+  const eliminar = async (item) => {
+    const copia = { ...item };
+    try {
+      await removeInventoryItem(item.id);
+      vibrate();
+      showToast(`Insumo "${item.nombre}" eliminado`, {
+        type: 'info',
+        actionLabel: 'Deshacer',
+        onAction: async () => {
+          try {
+            await addInventoryItem(copia);
+            showToast('Insumo restaurado');
+          } catch (err) {
+            showToast('No se pudo restaurar el insumo.', { type: 'error' });
+          }
+        },
+      });
+    } catch (err) {
+      showToast('No se pudo eliminar el insumo.', { type: 'error' });
+    }
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
-    if (!nombre.trim()) return;
+    if (!nombre.trim() || guardando) return;
 
     const kilos = parseFloat(cantidadKg);
     const consumoDiario = parseFloat(consumoOtro);
@@ -96,9 +164,23 @@ export default function InventoryModule() {
 
     newItem.fechaActualizacion = new Date().toLocaleDateString('es-MX');
     newItem.actualizadoEn = new Date().toISOString();
-    await addInventoryItem(newItem);
-    vibrateSuccess();
-    setIsModalOpen(false);
+
+    setGuardando(true);
+    try {
+      if (editandoId) {
+        await updateInventoryItem(editandoId, newItem);
+        showToast('Insumo actualizado');
+      } else {
+        await addInventoryItem(newItem);
+        showToast('Insumo registrado');
+      }
+      vibrateSuccess();
+      setIsModalOpen(false);
+    } catch (err) {
+      setErrorMsg('No se pudo guardar el insumo. Inténtalo de nuevo.');
+    } finally {
+      setGuardando(false);
+    }
   };
 
   const inventoryList = items || [];
@@ -130,6 +212,11 @@ export default function InventoryModule() {
               ? Math.max(0, item.diasRestantes - Math.max(0, diasVividos))
               : item.diasRestantes;
             const estado = estadoInventario(diasRestantes);
+            const fechaFin =
+              Number.isFinite(diasRestantes) && diasRestantes > 0
+                ? formatearFecha(sumarDiasLocal(diasRestantes))
+                : null;
+
             return (
               <li key={item.id} className="inventory-item">
                 <div className="inventory-info">
@@ -140,25 +227,44 @@ export default function InventoryModule() {
                       ? ` • Ración: ${item.porcionDiaria} ${item.unidad}/día`
                       : ''}
                   </span>
+                  {fechaFin && (
+                    <span className="inventory-eta">Se agota aprox. el {fechaFin}</span>
+                  )}
                 </div>
 
                 <div className="inventory-status">
                   <span className={`days-left days-${estado}`}>
-                    {diasRestantes === null
-                      ? 'Sin cálculo'
-                      : `${diasRestantes} días`}
+                    {diasRestantes === null ? 'Sin cálculo' : `${diasRestantes} días`}
                   </span>
                   <span className={`inventory-light light-${estado}`}>
                     {ETIQUETA_ESTADO[estado]}
                   </span>
                   <button
                     type="button"
+                    className="icon-btn icon-btn-neutral"
+                    onClick={() => reabastecer(item)}
+                    title="Reabastecer al 100%"
+                    aria-label={`Reabastecer ${item.nombre}`}
+                  >
+                    <RefreshCw size={15} />
+                  </button>
+                  <button
+                    type="button"
+                    className="icon-btn icon-btn-neutral"
+                    onClick={() => abrirEditar(item)}
+                    title="Editar insumo"
+                    aria-label={`Editar ${item.nombre}`}
+                  >
+                    <Pencil size={15} />
+                  </button>
+                  <button
+                    type="button"
                     className="icon-btn"
-                    onClick={() => removeInventoryItem(item.id)}
+                    onClick={() => eliminar(item)}
                     title="Eliminar insumo"
                     aria-label={`Eliminar ${item.nombre}`}
                   >
-                    <Trash2 size={16} />
+                    <Trash2 size={15} />
                   </button>
                 </div>
               </li>
@@ -167,11 +273,15 @@ export default function InventoryModule() {
         </ul>
       )}
 
-      <button type="button" className="btn-dashed" onClick={() => setIsModalOpen(true)}>
+      <button type="button" className="btn-dashed" onClick={abrirNuevo}>
         <Plus size={16} /> Registrar insumo o alimento
       </button>
 
-      <Modal isOpen={isModalOpen} onClose={() => setIsModalOpen(false)} title="Registrar Insumo">
+      <Modal
+        isOpen={isModalOpen}
+        onClose={() => setIsModalOpen(false)}
+        title={editandoId ? 'Editar insumo' : 'Registrar Insumo'}
+      >
         <form onSubmit={handleSubmit} className="form-stack">
           <div className="input-group">
             <span className="input-label">Tipo de registro</span>
@@ -326,8 +436,8 @@ export default function InventoryModule() {
           )}
 
           {errorMsg && <p className="form-error">{errorMsg}</p>}
-          <button type="submit" className="btn btn-primary">
-            Calcular y guardar
+          <button type="submit" className="btn btn-primary" disabled={guardando}>
+            {guardando ? 'Guardando…' : editandoId ? 'Guardar cambios' : 'Calcular y guardar'}
           </button>
         </form>
       </Modal>

@@ -942,44 +942,6 @@ body {
   padding: 14px 24px;
 }
 
-/* ─── Confirmación de guardado ───────────────────────────────────────────── */
-
-.save-confirmation {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  margin-top: 8px;
-  color: var(--color-success);
-  font-size: 0.85rem;
-  font-weight: 700;
-  animation: save-pop 0.35s ease-out;
-}
-
-.save-confirmation svg {
-  animation: save-pop 0.45s ease-out;
-}
-
-@keyframes save-pop {
-  0% {
-    opacity: 0;
-    transform: scale(0.6);
-  }
-  60% {
-    transform: scale(1.12);
-  }
-  100% {
-    opacity: 1;
-    transform: scale(1);
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .save-confirmation,
-  .save-confirmation svg {
-    animation: none;
-  }
-}
-
 /* ─── Dato curioso ───────────────────────────────────────────────────────── */
 
 .dato-curioso {
@@ -1622,4 +1584,493 @@ body {
 
 .task-done .task-state {
   color: var(--color-success);
+}
+
+
+/* ─── Toasts globales ────────────────────────────────────────────────────── */
+
+.toast-stack {
+  position: fixed;
+  left: 50%;
+  bottom: calc(var(--navbar-height) + 16px);
+  transform: translateX(-50%);
+  width: min(440px, calc(100vw - 24px));
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  z-index: 2000;
+  pointer-events: none;
+}
+
+@media (min-width: 1024px) {
+  .toast-stack {
+    left: auto;
+    right: 24px;
+    bottom: 92px;
+    transform: none;
+    width: 380px;
+  }
+}
+
+.toast-item {
+  pointer-events: auto;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 11px 14px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text);
+  box-shadow: var(--shadow-lg);
+  font-size: 0.85rem;
+  font-weight: 600;
+  animation: slideUp 0.2s ease;
+}
+
+.toast-success {
+  border-color: var(--color-success);
+}
+
+.toast-success .toast-icon {
+  color: var(--color-success);
+}
+
+.toast-error {
+  border-color: var(--color-danger);
+  background: var(--color-danger-bg);
+  color: var(--color-danger);
+}
+
+.toast-info {
+  border-color: var(--color-primary);
+}
+
+.toast-info .toast-icon {
+  color: var(--color-primary);
+}
+
+.toast-icon {
+  flex-shrink: 0;
+}
+
+.toast-message {
+  flex: 1;
+  min-width: 0;
+}
+
+.toast-action {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 5px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--color-primary);
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.toast-action:hover {
+  background: var(--color-primary);
+  color: var(--color-on-primary);
+}
+
+.toast-close {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  color: var(--color-text-secondary);
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+}
+
+.toast-close:hover {
+  color: var(--color-text);
+  background: var(--color-surface-2);
+}
+
+/* ─── Botones neutrales y estado interactivo ─────────────────────────────── */
+
+.icon-btn-neutral:hover {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.status-badge-toggle {
+  border: 1px solid rgba(255, 255, 255, 0.35);
+  cursor: pointer;
+  font-family: inherit;
+  transition: background-color 0.2s ease, border-color 0.2s ease;
+}
+
+.status-badge-toggle:hover {
+  background: rgba(255, 255, 255, 0.32);
+}
+
+.status-badge-toggle.warn {
+  background: var(--color-warning);
+  color: #1a1a2e;
+  border-color: var(--color-warning);
+}
+
+/* ─── Rutinas interactivas ───────────────────────────────────────────────── */
+
+.task-celebration {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 12px;
+  margin-bottom: 10px;
+  border-radius: 10px;
+  background: var(--color-success-bg);
+  color: var(--color-success);
+  border: 1px solid var(--color-success);
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.task-filter-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.task-label {
+  flex: 1;
+  min-width: 0;
+}
+
+.task-text-block {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.task-meta {
+  font-size: 0.72rem;
+  font-weight: 600;
+  color: var(--color-text-secondary);
+}
+
+.task-meta.done {
+  color: var(--color-success);
+}
+
+.task-right-actions {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-shrink: 0;
+}
+
+/* ─── Inventario ampliado ────────────────────────────────────────────────── */
+
+.inventory-eta {
+  display: block;
+  margin-top: 2px;
+  font-size: 0.72rem;
+  color: var(--color-text-secondary);
+}
+
+.inventory-item {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* ─── Edición de foto de mascota ─────────────────────────────────────────── */
+
+.edit-photo-row {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.edit-photo-preview {
+  width: 64px;
+  height: 64px;
+  border-radius: 50%;
+  overflow: hidden;
+  border: 2px solid var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.edit-photo-preview img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+
+.edit-photo-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.edit-photo-btn {
+  position: relative;
+  overflow: hidden;
+  font-size: 0.82rem;
+  padding: 8px 12px;
+}
+
+.photo-input-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+
+/* ─── Dato curioso interactivo ───────────────────────────────────────────── */
+
+.dato-curioso-body {
+  flex: 1;
+}
+
+.dato-curioso-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 2px;
+}
+
+.dato-curioso-next {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 4px 9px;
+  border-radius: 16px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+  color: var(--color-text-secondary);
+  font-family: inherit;
+  font-size: 0.72rem;
+  font-weight: 700;
+  cursor: pointer;
+  flex-shrink: 0;
+}
+
+.dato-curioso-next:hover {
+  border-color: var(--color-primary);
+  color: var(--color-primary);
+}
+
+/* ─── Actividad reciente interactiva ─────────────────────────────────────── */
+
+.activity-link {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: var(--color-primary);
+  font-family: inherit;
+  font-size: 0.78rem;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.activity-link:hover {
+  text-decoration: underline;
+}
+
+.timeline-item-clickable {
+  width: 100%;
+  text-align: left;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  cursor: pointer;
+  padding: 10px 6px;
+  border-radius: 8px;
+  transition: background-color 0.15s ease;
+}
+
+.timeline-item-clickable:hover {
+  background: var(--color-surface-2);
+}
+
+.timeline-chevron {
+  color: var(--color-text-secondary);
+  margin-top: 8px;
+  flex-shrink: 0;
+}
+
+.activity-more {
+  width: 100%;
+  margin-top: 10px;
+  font-size: 0.82rem;
+}
+
+.activity-bar-btn {
+  width: 100%;
+  border: none;
+  background: transparent;
+  color: inherit;
+  font-family: inherit;
+  padding: 4px 2px;
+  border-radius: 8px;
+  cursor: pointer;
+  text-align: left;
+}
+
+.activity-bar-btn:hover {
+  background: var(--color-surface-2);
+}
+
+/* ─── Alergias y acciones en Cuidador / Emergencia / Cartel ──────────────── */
+
+.allergy-alert-box {
+  border: 1px solid var(--color-danger);
+  background: var(--color-danger-bg);
+}
+
+.allergy-alert-title {
+  color: var(--color-danger);
+}
+
+.sitter-checklist-note {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  margin-bottom: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
+  color: var(--color-text-secondary);
+  font-size: 0.82rem;
+}
+
+.sitter-checklist-note svg {
+  color: var(--color-primary);
+  flex-shrink: 0;
+}
+
+.qr-secondary-actions {
+  display: flex;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  width: 100%;
+  margin-top: 8px;
+}
+
+.qr-secondary-actions .btn {
+  flex: 1;
+  min-width: 120px;
+}
+
+.poster-qr-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.84rem;
+  font-weight: 600;
+  color: var(--color-text);
+  cursor: pointer;
+}
+
+.poster-qr-toggle input {
+  width: 18px;
+  height: 18px;
+  accent-color: var(--color-primary);
+}
+
+.poster-actions {
+  display: flex;
+  gap: 8px;
+  align-items: stretch;
+}
+
+/* ─── Gráfica de peso interactiva ────────────────────────────────────────── */
+
+.weight-readout {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 12px;
+  margin-bottom: 8px;
+  border-radius: 10px;
+  border: 1px solid var(--color-border);
+  background: var(--color-surface-2);
+}
+
+.weight-readout-main {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+
+.weight-readout-value {
+  font-size: 0.98rem;
+  color: var(--color-text);
+}
+
+.weight-readout-date {
+  font-size: 0.78rem;
+  color: var(--color-text-secondary);
+}
+
+.weight-delta {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 2px 8px;
+  border-radius: 12px;
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+
+.weight-delta.delta-up {
+  background: var(--color-primary-soft);
+  color: var(--color-primary);
+}
+
+.weight-delta.delta-down {
+  background: var(--color-warning-bg);
+  color: var(--color-warning);
+}
+
+.weight-delta.delta-flat {
+  background: var(--color-bg);
+  color: var(--color-text-secondary);
+}
+
+.weight-guide {
+  stroke: var(--color-border);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.weight-point-group {
+  cursor: pointer;
+  outline: none;
+}
+
+.weight-dot-ring {
+  fill: var(--color-primary-soft);
+  stroke: var(--color-primary);
+  stroke-width: 1.5;
 }

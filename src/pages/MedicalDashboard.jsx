@@ -1,20 +1,26 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useLocation } from 'react-router-dom';
 import {
   Activity,
   CalendarDays,
+  Check,
   ClipboardList,
   FileDown,
+  Pencil,
   Phone,
   Plus,
   Scale,
+  Search,
   ShieldAlert,
   Stethoscope,
+  Trash2,
 } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import Modal from '../components/ui/Modal';
 import QREmergencyModal from '../components/medical/QREmergencyModal';
 import WeightChart from '../components/medical/WeightChart';
 import { usePet } from '../context/PetContext';
+import { useToast } from '../context/ToastContext';
 import {
   CATEGORIAS_REGISTRO,
   ESTADOS_REGISTRO,
@@ -22,9 +28,9 @@ import {
   pesoFueraDeRango,
   registrosPendientes,
 } from '../lib/medico';
-import { getTalla } from '../lib/pets';
-import { getTodayLocalDate } from '../lib/fechas';
-import { vibrateSuccess } from '../lib/haptics';
+import { getTalla, tallaDesdePeso } from '../lib/pets';
+import { formatearFecha, getTodayLocalDate } from '../lib/fechas';
+import { vibrate, vibrateSuccess } from '../lib/haptics';
 import '../styles/medical-dashboard.css';
 
 const TABS = [
@@ -47,14 +53,19 @@ const formPesoVacio = () => ({
 });
 
 export default function MedicalDashboard() {
+  const location = useLocation();
   const { activePet, activePetId, pets, setActivePet, updateActivePetMedico } = usePet();
-  const [activeTab, setActiveTab] = useState('registros');
-  const [filtro, setFiltro] = useState('Todas');
+  const { showToast } = useToast();
+  const [activeTab, setActiveTab] = useState(location.state?.tab || 'registros');
+  const [filtro, setFiltro] = useState(location.state?.categoria || 'Todas');
+  const [busqueda, setBusqueda] = useState('');
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [isQrModalOpen, setIsQrModalOpen] = useState(false);
+  const [editandoId, setEditandoId] = useState(null);
   const [formData, setFormData] = useState(formRegistroVacio());
   const [pesoData, setPesoData] = useState(formPesoVacio());
   const [errorMsg, setErrorMsg] = useState('');
+  const [guardando, setGuardando] = useState(false);
   const [contacto, setContacto] = useState({
     veterinario: '',
     clinica: '',
@@ -68,6 +79,11 @@ export default function MedicalDashboard() {
   const pendientes = useMemo(() => registrosPendientes(medico), [medico]);
   const talla = getTalla(activePet?.talla);
   const hoy = getTodayLocalDate();
+
+  useEffect(() => {
+    if (location.state?.tab) setActiveTab(location.state.tab);
+    if (location.state?.categoria) setFiltro(location.state.categoria);
+  }, [location.state]);
 
   useEffect(() => {
     setContacto({
@@ -89,19 +105,31 @@ export default function MedicalDashboard() {
   useEffect(() => {
     setErrorMsg('');
     setFiltro('Todas');
+    setBusqueda('');
   }, [activePetId]);
 
   const historialPeso = useMemo(() => medico.historialPeso || [], [medico]);
   const ultimoPeso = useMemo(() => {
     if (historialPeso.length === 0) return activePet?.peso;
-    return historialPeso[historialPeso.length - 1].peso;
+    const ordenado = [...historialPeso].sort((a, b) =>
+      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
+    );
+    return ordenado[ordenado.length - 1].peso;
   }, [historialPeso, activePet]);
 
   const registrosFiltrados = useMemo(() => {
-    const lista =
-      filtro === 'Todas' ? registros : registros.filter((r) => r.categoria === filtro);
-    return [...lista].sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)));
-  }, [registros, filtro]);
+    const q = busqueda.trim().toLowerCase();
+    const lista = registros.filter((r) => {
+      if (filtro !== 'Todas' && r.categoria !== filtro) return false;
+      if (!q) return true;
+      return (
+        String(r.nombre || '').toLowerCase().includes(q) ||
+        String(r.detalles || '').toLowerCase().includes(q) ||
+        String(r.categoria || '').toLowerCase().includes(q)
+      );
+    });
+    return [...lista].sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')));
+  }, [registros, filtro, busqueda]);
 
   const salud = useMemo(() => {
     if (registros.length === 0) {
@@ -122,12 +150,30 @@ export default function MedicalDashboard() {
 
   const abrirModal = () => {
     setErrorMsg('');
+    setEditandoId(null);
     setFormData(formRegistroVacio());
     setPesoData(formPesoVacio());
     setIsModalOpen(true);
   };
 
-  const cerrarModal = () => setIsModalOpen(false);
+  const abrirEditar = (registro) => {
+    setErrorMsg('');
+    setEditandoId(registro.id);
+    setFormData({
+      nombre: registro.nombre || '',
+      categoria: CATEGORIAS_REGISTRO.includes(registro.categoria) ? registro.categoria : 'Otro',
+      estado: ESTADOS_REGISTRO.includes(registro.estado) ? registro.estado : 'Aplicada',
+      fecha: registro.fecha || hoy,
+      detalles: registro.detalles || '',
+    });
+    setActiveTab('registros');
+    setIsModalOpen(true);
+  };
+
+  const cerrarModal = () => {
+    setIsModalOpen(false);
+    setEditandoId(null);
+  };
 
   const setCampo = (campo) => (e) =>
     setFormData((prev) => ({
@@ -163,8 +209,8 @@ export default function MedicalDashboard() {
       return;
     }
 
-    const nuevoRegistro = {
-      id: `${Date.now()}`,
+    const registroFinal = {
+      id: editandoId || `${Date.now()}`,
       nombre: formData.nombre.trim(),
       categoria: formData.categoria,
       estado: formData.estado,
@@ -172,18 +218,67 @@ export default function MedicalDashboard() {
       detalles: formData.detalles.trim(),
     };
 
+    setGuardando(true);
+    try {
+      await updateActivePetMedico((prev) => {
+        const actuales = normalizarRegistros(prev);
+        const lista = editandoId
+          ? actuales.map((r) => (r.id === editandoId ? registroFinal : r))
+          : [...actuales, registroFinal];
+        return { ...prev, registros: lista };
+      });
+      vibrateSuccess();
+      showToast(editandoId ? 'Registro actualizado' : 'Registro médico guardado');
+      cerrarModal();
+    } catch (error) {
+      setErrorMsg(error?.message || 'No se pudo guardar. Inténtalo de nuevo.');
+    } finally {
+      setGuardando(false);
+    }
+  };
+
+  const marcarComoAplicada = async (registro) => {
+    const fechaFinal = !registro.fecha || registro.fecha > hoy ? hoy : registro.fecha;
     try {
       await updateActivePetMedico((prev) => ({
         ...prev,
-        registros: [...normalizarRegistros(prev), nuevoRegistro],
+        registros: normalizarRegistros(prev).map((r) =>
+          r.id === registro.id ? { ...r, estado: 'Aplicada', fecha: fechaFinal } : r
+        ),
       }));
+      vibrateSuccess();
+      showToast(`${registro.nombre} marcada como aplicada`);
     } catch (error) {
-      setErrorMsg(error?.message || 'No se pudo guardar. Inténtalo de nuevo.');
-      return;
+      showToast(error?.message || 'No se pudo actualizar el estado.', { type: 'error' });
     }
+  };
 
-    vibrateSuccess();
-    setIsModalOpen(false);
+  const eliminarRegistro = async (registro) => {
+    const copia = { ...registro };
+    try {
+      await updateActivePetMedico((prev) => ({
+        ...prev,
+        registros: normalizarRegistros(prev).filter((r) => r.id !== registro.id),
+      }));
+      vibrate();
+      showToast(`Se eliminó "${registro.nombre}"`, {
+        type: 'info',
+        actionLabel: 'Deshacer',
+        onAction: async () => {
+          try {
+            await updateActivePetMedico((prev) => ({
+              ...prev,
+              registros: [...normalizarRegistros(prev), copia],
+            }));
+            showToast('Registro restaurado');
+          } catch (err) {
+            showToast('No se pudo restaurar el registro.', { type: 'error' });
+          }
+        },
+      });
+    } catch (error) {
+      showToast(error?.message || 'No se pudo eliminar el registro.', { type: 'error' });
+    }
   };
 
   const guardarPeso = async (e) => {
@@ -195,31 +290,89 @@ export default function MedicalDashboard() {
       setErrorMsg('La fecha es obligatoria.');
       return;
     }
+    if (pesoData.fecha > hoy) {
+      setErrorMsg('No puedes registrar un peso con fecha futura.');
+      return;
+    }
     if (!Number.isFinite(peso) || peso <= 0) {
       setErrorMsg('Ingresa un peso mayor a 0 kg.');
       return;
     }
 
+    const nuevaLista = [...historialPeso, { fecha: pesoData.fecha, peso }].sort((a, b) =>
+      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
+    );
+    const masReciente = nuevaLista[nuevaLista.length - 1];
+    const nuevaTalla = tallaDesdePeso(masReciente.peso);
+    const extraPatch = nuevaTalla
+      ? { peso: Number(masReciente.peso), talla: nuevaTalla }
+      : null;
+
+    setGuardando(true);
     try {
-      await updateActivePetMedico((prev) => ({
-        ...prev,
-        historialPeso: [
-          ...(prev.historialPeso || []),
-          { fecha: pesoData.fecha, peso },
-        ],
-      }));
+      await updateActivePetMedico(
+        (prev) => ({
+          ...prev,
+          historialPeso: [...(prev.historialPeso || []), { fecha: pesoData.fecha, peso }],
+        }),
+        extraPatch
+      );
+      vibrateSuccess();
+      showToast('Peso registrado y talla sincronizada');
+      cerrarModal();
     } catch (error) {
       setErrorMsg(error?.message || 'No se pudo guardar. Inténtalo de nuevo.');
-      return;
+    } finally {
+      setGuardando(false);
     }
+  };
 
-    vibrateSuccess();
-    setIsModalOpen(false);
+  const eliminarPeso = async (originalIndex) => {
+    const eliminado = historialPeso[originalIndex];
+    if (!eliminado) return;
+    const restante = historialPeso.filter((_, idx) => idx !== originalIndex);
+    const ordenado = [...restante].sort((a, b) =>
+      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
+    );
+    const masReciente = ordenado[ordenado.length - 1];
+    const extraPatch =
+      masReciente && tallaDesdePeso(masReciente.peso)
+        ? { peso: Number(masReciente.peso), talla: tallaDesdePeso(masReciente.peso) }
+        : null;
+
+    try {
+      await updateActivePetMedico(
+        (prev) => ({
+          ...prev,
+          historialPeso: (prev.historialPeso || []).filter((_, idx) => idx !== originalIndex),
+        }),
+        extraPatch
+      );
+      vibrate();
+      showToast(`Peso de ${eliminado.peso} kg eliminado`, {
+        type: 'info',
+        actionLabel: 'Deshacer',
+        onAction: async () => {
+          try {
+            await updateActivePetMedico((prev) => ({
+              ...prev,
+              historialPeso: [...(prev.historialPeso || []), eliminado],
+            }));
+            showToast('Registro de peso restaurado');
+          } catch (err) {
+            showToast('No se pudo restaurar el peso.', { type: 'error' });
+          }
+        },
+      });
+    } catch (error) {
+      showToast(error?.message || 'No se pudo eliminar el registro de peso.', { type: 'error' });
+    }
   };
 
   const guardarContactos = async (e) => {
     e.preventDefault();
     setErrorMsg('');
+    setGuardando(true);
     try {
       await updateActivePetMedico({
         veterinario: contacto.veterinario.trim(),
@@ -228,14 +381,21 @@ export default function MedicalDashboard() {
         proximaCita: contacto.proximaCita,
         microchip: contacto.microchip.trim(),
       });
+      vibrateSuccess();
+      showToast('Contactos veterinarios guardados');
     } catch (error) {
       setErrorMsg(error?.message || 'No se pudo guardar. Inténtalo de nuevo.');
-      return;
+    } finally {
+      setGuardando(false);
     }
-    vibrateSuccess();
   };
 
-  const tituloModal = activeTab === 'peso' ? 'Registrar peso' : 'Añadir registro médico';
+  const tituloModal =
+    activeTab === 'peso'
+      ? 'Registrar peso'
+      : editandoId
+      ? 'Editar registro médico'
+      : 'Añadir registro médico';
 
   return (
     <main className="page medical-page">
@@ -282,11 +442,7 @@ export default function MedicalDashboard() {
         </div>
 
         <div className={`health-banner health-${salud.estado}`}>
-          {salud.estado === 'proximo' ? (
-            <CalendarDays size={18} />
-          ) : (
-            <Activity size={18} />
-          )}
+          {salud.estado === 'proximo' ? <CalendarDays size={18} /> : <Activity size={18} />}
           <span>{salud.mensaje}</span>
         </div>
 
@@ -315,6 +471,20 @@ export default function MedicalDashboard() {
 
         {activeTab === 'registros' && (
           <>
+            {registros.length > 0 && (
+              <div className="record-search no-print">
+                <Search size={16} className="record-search-icon" aria-hidden="true" />
+                <input
+                  type="search"
+                  className="input-field record-search-input"
+                  value={busqueda}
+                  onChange={(e) => setBusqueda(e.target.value)}
+                  placeholder="Buscar registro"
+                  aria-label="Buscar registros médicos"
+                />
+              </div>
+            )}
+
             <div className="record-filters no-print" role="group" aria-label="Filtrar por categoría">
               {['Todas', ...CATEGORIAS_REGISTRO].map((categoria) => (
                 <button
@@ -331,7 +501,9 @@ export default function MedicalDashboard() {
 
             {registrosFiltrados.length === 0 ? (
               <p className="empty-state">
-                {filtro === 'Todas'
+                {busqueda.trim()
+                  ? 'No se encontraron registros que coincidan con tu búsqueda.'
+                  : filtro === 'Todas'
                   ? 'Aún no hay registros médicos para esta mascota.'
                   : `No hay registros en la categoría ${filtro}.`}
               </p>
@@ -344,18 +516,54 @@ export default function MedicalDashboard() {
                         <span className="medical-title">{registro.nombre}</span>
                         <span className="record-category">{registro.categoria}</span>
                       </div>
-                      <span className="medical-date">{registro.fecha || 'Sin fecha'}</span>
+                      <span className="medical-date">
+                        {registro.fecha ? formatearFecha(registro.fecha) : 'Sin fecha'}
+                      </span>
                       {registro.detalles && (
                         <span className="medical-desc">{registro.detalles}</span>
                       )}
                     </div>
-                    <span
-                      className={`status-pill ${
-                        registro.estado === 'Aplicada' ? 'light-ok' : 'light-proximo'
-                      }`}
-                    >
-                      {registro.estado}
-                    </span>
+
+                    <div className="record-right">
+                      <span
+                        className={`status-pill ${
+                          registro.estado === 'Aplicada' ? 'light-ok' : 'light-proximo'
+                        }`}
+                      >
+                        {registro.estado}
+                      </span>
+
+                      <div className="record-actions no-print">
+                        {registro.estado === 'Pendiente de aplicar' && (
+                          <button
+                            type="button"
+                            className="btn-record-apply"
+                            onClick={() => marcarComoAplicada(registro)}
+                            title="Marcar como aplicada"
+                          >
+                            <Check size={14} aria-hidden="true" /> Aplicar
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          className="icon-btn icon-btn-neutral"
+                          onClick={() => abrirEditar(registro)}
+                          title="Editar registro"
+                          aria-label={`Editar ${registro.nombre}`}
+                        >
+                          <Pencil size={15} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          className="icon-btn"
+                          onClick={() => eliminarRegistro(registro)}
+                          title="Eliminar registro"
+                          aria-label={`Eliminar ${registro.nombre}`}
+                        >
+                          <Trash2 size={15} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -365,7 +573,11 @@ export default function MedicalDashboard() {
 
         {activeTab === 'peso' && (
           <div className="weight-tab">
-            <WeightChart historial={medico.historialPeso || []} tallaKey={activePet.talla} />
+            <WeightChart
+              historial={medico.historialPeso || []}
+              tallaKey={activePet.talla}
+              onDeletePoint={eliminarPeso}
+            />
             {pesoFueraDeRango(ultimoPeso, activePet.talla) === 'bajo' && (
               <p className="weight-warning">
                 El peso registrado está por debajo del rango saludable de la talla {talla.label}.
@@ -447,8 +659,8 @@ export default function MedicalDashboard() {
                 placeholder="Número de microchip"
               />
             </div>
-            <button type="submit" className="btn-submit-medical">
-              Guardar contactos
+            <button type="submit" className="btn-submit-medical" disabled={guardando}>
+              {guardando ? 'Guardando…' : 'Guardar contactos'}
             </button>
           </form>
         )}
@@ -502,8 +714,8 @@ export default function MedicalDashboard() {
               />
             </div>
             {errorMsg && <p className="form-error">{errorMsg}</p>}
-            <button type="submit" className="btn-submit-medical">
-              Guardar
+            <button type="submit" className="btn-submit-medical" disabled={guardando}>
+              {guardando ? 'Guardando…' : 'Guardar'}
             </button>
           </form>
         ) : (
@@ -597,8 +809,8 @@ export default function MedicalDashboard() {
 
             {errorMsg && <p className="form-error">{errorMsg}</p>}
 
-            <button type="submit" className="btn-submit-medical">
-              Guardar
+            <button type="submit" className="btn-submit-medical" disabled={guardando}>
+              {guardando ? 'Guardando…' : editandoId ? 'Guardar cambios' : 'Guardar'}
             </button>
           </form>
         )}

@@ -1,24 +1,74 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { Megaphone, Pencil, UserRoundCheck } from 'lucide-react';
 import { usePet } from '../../context/PetContext';
+import { useToast } from '../../context/ToastContext';
 import { getEspecieIcono } from '../../lib/especies';
 import { getTalla } from '../../lib/pets';
+import { vibrate } from '../../lib/haptics';
 import PetEditModal from './PetEditModal';
 import '../../styles/global.css';
 
 export default function PetStatusCard({ onOpenPoster, onOpenSitter }) {
-  const { activePet } = usePet();
+  const { activePet, pets, setActivePet, updatePet } = usePet();
+  const { showToast } = useToast();
   const [isEditOpen, setIsEditOpen] = useState(false);
+  const [cambiandoEstado, setCambiandoEstado] = useState(false);
+  const touchStartX = useRef(null);
 
   if (!activePet) return null;
 
   const Icono = getEspecieIcono(activePet.especie);
   const avatarUrl = activePet.avatar_url || activePet.foto;
   const talla = getTalla(activePet.talla);
-  const saludable = activePet.estado === 'saludable';
+  const saludable = activePet.estado !== 'observacion';
+
+  const toggleEstado = async () => {
+    if (cambiandoEstado) return;
+    const siguiente = saludable ? 'observacion' : 'saludable';
+    setCambiandoEstado(true);
+    vibrate();
+    try {
+      await updatePet({ estado: siguiente });
+      showToast(
+        siguiente === 'saludable'
+          ? `${activePet.nombre} marcada como saludable`
+          : `${activePet.nombre} marcada en observación`
+      );
+    } catch (err) {
+      showToast('No se pudo actualizar el estado.', { type: 'error' });
+    } finally {
+      setCambiandoEstado(false);
+    }
+  };
+
+  const handleTouchStart = (e) => {
+    if (pets.length <= 1) return;
+    touchStartX.current = e.touches[0]?.clientX ?? null;
+  };
+
+  const handleTouchEnd = (e) => {
+    if (pets.length <= 1 || touchStartX.current === null) return;
+    const endX = e.changedTouches[0]?.clientX ?? null;
+    const diff = endX !== null ? endX - touchStartX.current : 0;
+    touchStartX.current = null;
+    if (Math.abs(diff) < 55) return;
+
+    const currentIndex = pets.findIndex((p) => p.id === activePet.id);
+    if (currentIndex === -1) return;
+    const nextIndex =
+      diff < 0
+        ? (currentIndex + 1) % pets.length
+        : (currentIndex - 1 + pets.length) % pets.length;
+    setActivePet(pets[nextIndex].id);
+    vibrate();
+  };
 
   return (
-    <div className="card pet-status-card">
+    <div
+      className="card pet-status-card"
+      onTouchStart={handleTouchStart}
+      onTouchEnd={handleTouchEnd}
+    >
       <div className="pet-status-header">
         {avatarUrl ? (
           <img src={avatarUrl} alt={activePet.nombre} className="pet-avatar" />
@@ -35,9 +85,15 @@ export default function PetStatusCard({ onOpenPoster, onOpenSitter }) {
             {activePet.peso ? ` • ${activePet.peso} kg` : ''}
           </div>
           <div className="pet-badges">
-            <span className={`status-badge ${saludable ? 'ok' : 'warn'}`}>
+            <button
+              type="button"
+              className={`status-badge status-badge-toggle ${saludable ? 'ok' : 'warn'}`}
+              onClick={toggleEstado}
+              disabled={cambiandoEstado}
+              title="Toca para alternar entre Saludable y En observación"
+            >
               {saludable ? 'Saludable' : 'En observación'}
-            </span>
+            </button>
             <span className="talla-badge">{talla.label}</span>
           </div>
         </div>
