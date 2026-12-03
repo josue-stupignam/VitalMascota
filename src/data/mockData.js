@@ -63,6 +63,20 @@ export const sugerenciasPorEspecie = {
     { tarea: 'Tiempo fuera de jaula' },
     { tarea: 'Revisar plumas' },
   ],
+  conejo: [
+    { tarea: 'Reponer heno fresco' },
+    { tarea: 'Dar verduras frescas' },
+    { tarea: 'Cambiar agua limpia' },
+    { tarea: 'Limpiar bandeja sanitaria' },
+    { tarea: 'Tiempo de ejercicio supervisado' },
+  ],
+  hamster: [
+    { tarea: 'Revisar agua del bebedero' },
+    { tarea: 'Dar porción de semillas y verdura' },
+    { tarea: 'Retirar restos de comida fresca' },
+    { tarea: 'Limpiar zona sucia del sustrato' },
+    { tarea: 'Revisar rueda de ejercicio' },
+  ],
   pez: [
     { tarea: 'Alimentar' },
     { tarea: 'Revisar temperatura del agua' },

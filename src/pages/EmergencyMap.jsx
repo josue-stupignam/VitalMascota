@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { MapPinOff, RefreshCw, Siren } from 'lucide-react';
+import { LocateFixed, MapPinOff, Phone, RefreshCw, Search, Siren } from 'lucide-react';
 import PageHeader from '../components/layout/PageHeader';
 import MapWidget from '../components/map/MapWidget';
 import ClinicCard from '../components/map/ClinicCard';
@@ -8,7 +8,7 @@ import { clinicasCercanas } from '../data/mockData';
 import '../styles/map.css';
 
 const CENTRO_POR_DEFECTO = { lat: 19.4326, lng: -99.1332 };
-const RADIO_METROS = 5000;
+const RADIOS_KM = [2, 5, 10];
 const OVERPASS_ENDPOINTS = [
   'https://overpass-api.de/api/interpreter',
   'https://overpass.kumi.systems/api/interpreter',
@@ -28,6 +28,15 @@ function distanciaKm(lat1, lng1, lat2, lng2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+function evaluarEstadoHorario(openingHours) {
+  if (!openingHours) return null;
+  const limpio = String(openingHours).trim();
+  if (/24\s*\/\s*7/i.test(limpio) || /24\s*hrs?/i.test(limpio)) return true;
+  if (/^(off|closed|cerrado)$/i.test(limpio)) return false;
+  // Horarios complejos sin evaluación de hora local: mostrar como neutro para no confundir en urgencias
+  return null;
+}
+
 async function pedirJson(url, opciones, signal) {
   const intento = new AbortController();
   const abortarExterno = () => intento.abort();
@@ -44,8 +53,8 @@ async function pedirJson(url, opciones, signal) {
   }
 }
 
-async function consultarOverpass(lat, lng, signal) {
-  const query = `[out:json][timeout:25];(node["amenity"="veterinary"](around:${RADIO_METROS},${lat},${lng});way["amenity"="veterinary"](around:${RADIO_METROS},${lat},${lng});relation["amenity"="veterinary"](around:${RADIO_METROS},${lat},${lng}););out center tags;`;
+async function consultarOverpass(lat, lng, radioMetros, signal) {
+  const query = `[out:json][timeout:25];(node["amenity"="veterinary"](around:${radioMetros},${lat},${lng});way["amenity"="veterinary"](around:${radioMetros},${lat},${lng});relation["amenity"="veterinary"](around:${radioMetros},${lat},${lng}););out center tags;`;
   let ultimoError = null;
 
   for (const endpoint of OVERPASS_ENDPOINTS) {
@@ -70,8 +79,8 @@ async function consultarOverpass(lat, lng, signal) {
   throw ultimoError || new Error('Overpass no respondió');
 }
 
-async function consultarNominatim(lat, lng, signal) {
-  const delta = 0.06;
+async function consultarNominatim(lat, lng, radioKm, signal) {
+  const delta = Math.max(0.03, radioKm / 111);
   const viewbox = `${lng - delta},${lat + delta},${lng + delta},${lat - delta}`;
   const url =
     'https://nominatim.openstreetmap.org/search' +
@@ -80,7 +89,20 @@ async function consultarNominatim(lat, lng, signal) {
   return Array.isArray(resultados) ? resultados : [];
 }
 
-function mapearOverpass(elementos, lat, lng) {
+async function geocodificarZona(texto, signal) {
+  const url =
+    'https://nominatim.openstreetmap.org/search' +
+    `?format=jsonv2&limit=1&q=${encodeURIComponent(texto)}`;
+  const resultados = await pedirJson(url, { headers: { Accept: 'application/json' } }, signal);
+  if (!Array.isArray(resultados) || resultados.length === 0) return null;
+  const primero = resultados[0];
+  const lat = Number(primero.lat);
+  const lng = Number(primero.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lng)) return null;
+  return { lat, lng, etiqueta: primero.display_name || texto };
+}
+
+function mapearOverpass(elementos, lat, lng, radioKm) {
   const vistas = new Set();
   return elementos
     .map((el) => {
@@ -90,6 +112,7 @@ function mapearOverpass(elementos, lat, lng) {
       const clave = `${elLat.toFixed(5)},${elLng.toFixed(5)}`;
       if (vistas.has(clave)) return null;
       vistas.add(clave);
+      const horario = el.tags?.opening_hours || '';
       return {
         id: `${el.type}-${el.id}`,
         nombre: el.tags?.name || 'Veterinaria sin nombre',
@@ -99,18 +122,18 @@ function mapearOverpass(elementos, lat, lng) {
           ? `${el.tags['addr:street']} ${el.tags['addr:housenumber'] || ''}`.trim()
           : 'Dirección no disponible',
         telefono: el.tags?.phone || el.tags?.['contact:phone'] || 'Teléfono no disponible',
-        abierto: el.tags?.opening_hours ? !/closed/i.test(el.tags.opening_hours) : null,
-        horario: el.tags?.opening_hours || '',
+        abierto: evaluarEstadoHorario(horario),
+        horario,
         distanciaKm: distanciaKm(lat, lng, elLat, elLng),
       };
     })
     .filter(Boolean)
-    .filter((c) => c.distanciaKm <= RADIO_METROS / 1000 + 0.5)
+    .filter((c) => c.distanciaKm <= radioKm + 0.5)
     .sort((a, b) => a.distanciaKm - b.distanciaKm)
     .map((c) => ({ ...c, distancia: `${c.distanciaKm.toFixed(1)} km` }));
 }
 
-function mapearNominatim(resultados, lat, lng) {
+function mapearNominatim(resultados, lat, lng, radioKm) {
   const vistas = new Set();
   return resultados
     .map((r) => {
@@ -121,7 +144,7 @@ function mapearNominatim(resultados, lat, lng) {
       if (vistas.has(clave)) return null;
       vistas.add(clave);
       const distancia = distanciaKm(lat, lng, elLat, elLng);
-      if (distancia > RADIO_METROS / 1000 + 0.5) return null;
+      if (distancia > radioKm + 0.5) return null;
       return {
         id: `nominatim-${r.osm_type || 'n'}-${r.osm_id || r.place_id}`,
         nombre: r.name || (r.display_name || 'Veterinaria').split(',')[0],
@@ -142,14 +165,20 @@ function mapearNominatim(resultados, lat, lng) {
 export default function EmergencyMap() {
   const [clinicas, setClinicas] = useState([]);
   const [location, setLocation] = useState(CENTRO_POR_DEFECTO);
+  const [gpsCoords, setGpsCoords] = useState(null);
   const [gpsListo, setGpsListo] = useState(false);
+  const [radioKm, setRadioKm] = useState(5);
+  const [soloConTelefono, setSoloConTelefono] = useState(false);
+  const [selectedClinicId, setSelectedClinicId] = useState(null);
+  const [busquedaZona, setBusquedaZona] = useState('');
+  const [buscandoZona, setBuscandoZona] = useState(false);
   const [isSearching, setIsSearching] = useState(false);
   const [errorMsg, setErrorMsg] = useState(null);
   const [usandoRespaldo, setUsandoRespaldo] = useState(false);
   const [avisoUbicacion, setAvisoUbicacion] = useState('');
   const peticionRef = useRef(null);
 
-  useEffect(() => {
+  const solicitarGps = useCallback(() => {
     if (!navigator.geolocation) {
       setAvisoUbicacion('Geolocalización no soportada: las distancias son aproximadas.');
       setGpsListo(true);
@@ -158,7 +187,10 @@ export default function EmergencyMap() {
 
     navigator.geolocation.getCurrentPosition(
       (pos) => {
-        setLocation({ lat: pos.coords.latitude, lng: pos.coords.longitude });
+        const coords = { lat: pos.coords.latitude, lng: pos.coords.longitude };
+        setGpsCoords(coords);
+        setLocation(coords);
+        setAvisoUbicacion('');
         setGpsListo(true);
       },
       (error) => {
@@ -173,7 +205,11 @@ export default function EmergencyMap() {
     );
   }, []);
 
-  const fetchVets = useCallback(async (lat, lng) => {
+  useEffect(() => {
+    solicitarGps();
+  }, [solicitarGps]);
+
+  const fetchVets = useCallback(async (lat, lng, radio) => {
     setIsSearching(true);
     setErrorMsg(null);
 
@@ -186,8 +222,8 @@ export default function EmergencyMap() {
       let fuente = 'overpass';
 
       try {
-        const elementos = await consultarOverpass(lat, lng, controller.signal);
-        encontradas = mapearOverpass(elementos, lat, lng);
+        const elementos = await consultarOverpass(lat, lng, radio * 1000, controller.signal);
+        encontradas = mapearOverpass(elementos, lat, lng, radio);
       } catch (error) {
         if (controller.signal.aborted) throw error;
         console.warn('Overpass no disponible, probando Nominatim:', error.message);
@@ -195,8 +231,8 @@ export default function EmergencyMap() {
 
       if (encontradas.length === 0 && !controller.signal.aborted) {
         try {
-          const resultados = await consultarNominatim(lat, lng, controller.signal);
-          encontradas = mapearNominatim(resultados, lat, lng);
+          const resultados = await consultarNominatim(lat, lng, radio, controller.signal);
+          encontradas = mapearNominatim(resultados, lat, lng, radio);
           fuente = 'nominatim';
         } catch (error) {
           if (controller.signal.aborted) throw error;
@@ -207,6 +243,7 @@ export default function EmergencyMap() {
       if (encontradas.length > 0) {
         setClinicas(encontradas);
         setUsandoRespaldo(false);
+        setSelectedClinicId(null);
         setErrorMsg(
           fuente === 'nominatim'
             ? 'Resultados de OpenStreetMap sin horarios ni teléfonos. Confirma antes de acudir.'
@@ -215,7 +252,10 @@ export default function EmergencyMap() {
       } else {
         setClinicas(clinicasCercanas);
         setUsandoRespaldo(true);
-        setErrorMsg('No se encontraron veterinarias en 5 km. Mostrando clínicas de referencia.');
+        setSelectedClinicId(null);
+        setErrorMsg(
+          `No se encontraron veterinarias en ${radio} km. Mostrando clínicas de referencia.`
+        );
       }
     } catch (error) {
       if (error.name === 'AbortError' && peticionRef.current !== controller) return;
@@ -234,12 +274,58 @@ export default function EmergencyMap() {
   }, []);
 
   useEffect(() => {
-    if (gpsListo) fetchVets(location.lat, location.lng);
-  }, [gpsListo, location.lat, location.lng, fetchVets]);
+    if (gpsListo) fetchVets(location.lat, location.lng, radioKm);
+  }, [gpsListo, location.lat, location.lng, radioKm, fetchVets]);
 
-  useEffect(() => () => {
-    if (peticionRef.current) peticionRef.current.abort();
-  }, []);
+  useEffect(
+    () => () => {
+      if (peticionRef.current) peticionRef.current.abort();
+    },
+    []
+  );
+
+  const handleBuscarZona = async (e) => {
+    e.preventDefault();
+    const consulta = busquedaZona.trim();
+    if (!consulta || buscandoZona) return;
+    setBuscandoZona(true);
+    const controller = new AbortController();
+    try {
+      const encontrado = await geocodificarZona(consulta, controller.signal);
+      if (encontrado) {
+        setLocation({ lat: encontrado.lat, lng: encontrado.lng });
+        setAvisoUbicacion(`Mostrando resultados cerca de: ${encontrado.etiqueta.split(',')[0]}.`);
+      } else {
+        setErrorMsg('No se encontró esa dirección o colonia. Prueba con otra referencia.');
+      }
+    } catch (err) {
+      setErrorMsg('No se pudo buscar la zona en este momento.');
+    } finally {
+      setBuscandoZona(false);
+    }
+  };
+
+  const volverAMiGps = () => {
+    if (gpsCoords) {
+      setLocation(gpsCoords);
+      setAvisoUbicacion('');
+    } else {
+      solicitarGps();
+    }
+  };
+
+  const handleSelectClinic = (id, { fromMap = false } = {}) => {
+    setSelectedClinicId(id);
+    if (fromMap) {
+      const card = document.getElementById(`clinic-card-${id}`);
+      if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    }
+  };
+
+  const clinicasVisibles = useMemo(() => {
+    if (!soloConTelefono) return clinicas;
+    return clinicas.filter((c) => c.telefono && c.telefono !== 'Teléfono no disponible');
+  }, [clinicas, soloConTelefono]);
 
   const userPosition = useMemo(() => [location.lat, location.lng], [location]);
 
@@ -247,9 +333,61 @@ export default function EmergencyMap() {
     <main className="page">
       <PageHeader
         title="Emergencia"
-        subtitle="Veterinarias en un radio de 5 km"
+        subtitle={`Veterinarias en un radio de ${radioKm} km`}
         icon={<Siren size={22} />}
+        rightAction={
+          <button
+            type="button"
+            className="btn btn-ghost"
+            onClick={volverAMiGps}
+            title="Centrar en mi ubicación GPS"
+          >
+            <LocateFixed size={15} /> Mi GPS
+          </button>
+        }
       />
+
+      <form className="map-search-bar" onSubmit={handleBuscarZona}>
+        <div className="map-search-input-wrap">
+          <Search size={16} className="map-search-icon" aria-hidden="true" />
+          <input
+            type="search"
+            className="input-field map-search-input"
+            value={busquedaZona}
+            onChange={(e) => setBusquedaZona(e.target.value)}
+            placeholder="Buscar colonia, calle o ciudad"
+            aria-label="Buscar zona o colonia"
+          />
+        </div>
+        <button type="submit" className="btn btn-ghost" disabled={buscandoZona || !busquedaZona.trim()}>
+          {buscandoZona ? 'Buscando…' : 'Ir'}
+        </button>
+      </form>
+
+      <div className="map-controls-row">
+        <div className="map-radius-group" role="group" aria-label="Radio de búsqueda">
+          {RADIOS_KM.map((km) => (
+            <button
+              key={km}
+              type="button"
+              className={`record-chip ${radioKm === km ? 'active' : ''}`}
+              aria-pressed={radioKm === km}
+              onClick={() => setRadioKm(km)}
+            >
+              {km} km
+            </button>
+          ))}
+        </div>
+
+        <button
+          type="button"
+          className={`record-chip ${soloConTelefono ? 'active' : ''}`}
+          aria-pressed={soloConTelefono}
+          onClick={() => setSoloConTelefono((prev) => !prev)}
+        >
+          <Phone size={12} aria-hidden="true" /> Con teléfono
+        </button>
+      </div>
 
       {avisoUbicacion && (
         <div className="location-warning">
@@ -265,42 +403,55 @@ export default function EmergencyMap() {
 
       <MapWidget
         userPosition={userPosition}
-        clinicas={clinicas}
+        clinicas={clinicasVisibles}
+        selectedClinicId={selectedClinicId}
+        onSelectClinic={handleSelectClinic}
         onPickLocation={(punto) => {
           setLocation(punto);
           setAvisoUbicacion('Ubicación ajustada manualmente en el mapa.');
         }}
       />
-      <p className="map-hint">Toca el mapa para ajustar la ubicación de búsqueda.</p>
+      <p className="map-hint">
+        Toca el mapa para mover la búsqueda, o toca una tarjeta para ubicarla en el mapa.
+      </p>
 
       <div className="clinic-list">
         <div className="clinic-list-header">
           <h3 className="section-title">
-            {usandoRespaldo ? 'Clínicas de referencia' : 'Clínicas cercanas'}
+            {usandoRespaldo ? 'Clínicas de referencia' : `Clínicas cercanas (${clinicasVisibles.length})`}
           </h3>
           <button
             type="button"
             className="btn btn-ghost"
-            onClick={() => fetchVets(location.lat, location.lng)}
+            onClick={() => fetchVets(location.lat, location.lng, radioKm)}
             disabled={isSearching}
           >
             <RefreshCw size={14} /> {isSearching ? 'Buscando…' : 'Actualizar'}
           </button>
         </div>
 
-        {isSearching && clinicas.length === 0 && (
+        {isSearching && clinicasVisibles.length === 0 && (
           <>
             <SkeletonCard />
             <SkeletonCard />
           </>
         )}
 
-        {!isSearching && clinicas.length === 0 && (
-          <p className="empty-state">No se encontraron clínicas veterinarias en este rango.</p>
+        {!isSearching && clinicasVisibles.length === 0 && (
+          <p className="empty-state">
+            {soloConTelefono
+              ? 'Ninguna clínica encontrada tiene teléfono publicado. Quita el filtro para ver todas.'
+              : 'No se encontraron clínicas veterinarias en este rango.'}
+          </p>
         )}
 
-        {clinicas.map((c) => (
-          <ClinicCard key={c.id} clinica={c} />
+        {clinicasVisibles.map((c) => (
+          <ClinicCard
+            key={c.id}
+            clinica={c}
+            selected={c.id === selectedClinicId}
+            onSelect={(id) => handleSelectClinic(id, { fromMap: false })}
+          />
         ))}
       </div>
     </main>

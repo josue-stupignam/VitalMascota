@@ -1,7 +1,9 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import {
   AlertTriangle,
+  Bell,
+  BellRing,
   ChevronDown,
   ChevronUp,
   Mail,
@@ -18,9 +20,13 @@ import Modal from '../components/ui/Modal';
 import { useAuth } from '../context/AuthContext';
 import { useUser } from '../context/UserContext';
 import { usePet } from '../context/PetContext';
+import { useFamily } from '../context/FamilyContext';
+import { useToast } from '../context/ToastContext';
 import useTheme from '../hooks/useTheme';
+import useDeviceFeatures from '../hooks/useDeviceFeatures';
 import ThemeToggle from '../components/ui/ThemeToggle';
 import FamilySection from '../components/profile/FamilySection';
+import { registrosPendientes } from '../lib/medico';
 import '../styles/profile.css';
 
 const TELEFONO_VALIDO = /^[0-9+\s-]{7,15}$/;
@@ -29,8 +35,11 @@ export default function Profile() {
   const { user } = useAuth();
   const { profile, updateProfile, logoutAndClear } = useUser();
   const { pets, removePet } = usePet();
+  const { esAdmin } = useFamily();
+  const { showToast } = useToast();
   const navigate = useNavigate();
   const { theme, toggleTheme } = useTheme();
+  const { notifications, requestNotificationPermission } = useDeviceFeatures();
 
   const [nombre, setNombre] = useState('');
   const [telefono, setTelefono] = useState('');
@@ -50,6 +59,62 @@ export default function Profile() {
     }
   }, [profile]);
 
+  const mascotasBorrables = useMemo(
+    () => pets.filter((pet) => pet.userId === user?.uid || esAdmin),
+    [pets, user?.uid, esAdmin]
+  );
+
+  const resumenPendientes = useMemo(() => {
+    let dosisPendientes = 0;
+    let insumosCriticos = 0;
+    pets.forEach((pet) => {
+      dosisPendientes += registrosPendientes(pet.medico || {}).length;
+      (pet.inventario || []).forEach((item) => {
+        const diasVividos = item.actualizadoEn
+          ? Math.floor((Date.now() - new Date(item.actualizadoEn).getTime()) / 86400000)
+          : 0;
+        const dias = Number.isFinite(item.diasRestantes)
+          ? Math.max(0, item.diasRestantes - Math.max(0, diasVividos))
+          : null;
+        if (dias !== null && dias <= 3) insumosCriticos += 1;
+      });
+    });
+    return { dosisPendientes, insumosCriticos };
+  }, [pets]);
+
+  const handleActivarNotificaciones = async () => {
+    const resultado = await requestNotificationPermission();
+    if (resultado === 'granted') {
+      await updateProfile({ notificationsEnabled: true }).catch(() => {});
+      showToast('Recordatorios activados en este dispositivo');
+    } else if (resultado === 'denied') {
+      showToast('El navegador bloqueó las notificaciones. Actívalas en ajustes del sitio.', {
+        type: 'info',
+      });
+    }
+  };
+
+  const enviarResumenAhora = () => {
+    if (notifications.permission !== 'granted' || !('Notification' in window)) return;
+    const partes = [];
+    if (resumenPendientes.dosisPendientes > 0) {
+      partes.push(`${resumenPendientes.dosisPendientes} registro(s) médico(s) pendiente(s)`);
+    }
+    if (resumenPendientes.insumosCriticos > 0) {
+      partes.push(`${resumenPendientes.insumosCriticos} insumo(s) por agotarse`);
+    }
+    const cuerpo =
+      partes.length > 0
+        ? `Pendientes actuales: ${partes.join(' y ')}.`
+        : 'Todo al día: no tienes dosis pendientes ni insumos críticos.';
+
+    new Notification('Resumen de VitalMascota', {
+      body: cuerpo,
+      icon: '/icons/icon-192x192.png',
+    });
+    showToast('Resumen enviado a tus notificaciones');
+  };
+
   const handleSubmit = async (e) => {
     e.preventDefault();
     setError('');
@@ -65,6 +130,7 @@ export default function Profile() {
     try {
       await updateProfile({ nombre: nombre.trim(), telefono: telefonoLimpio });
       setGuardado(true);
+      showToast('Perfil actualizado');
     } catch (err) {
       setError('No se pudo guardar el perfil. Intenta de nuevo.');
     } finally {
@@ -101,8 +167,10 @@ export default function Profile() {
 
     setEliminando(true);
     try {
+      const nombreEliminada = petAEliminar.nombre;
       await removePet(petAEliminar.id);
       cerrarEliminar();
+      showToast(`${nombreEliminada} fue dada de baja`);
     } catch (err) {
       setErrorEliminar('No se pudo eliminar la mascota. Intenta de nuevo.');
     } finally {
@@ -161,11 +229,12 @@ export default function Profile() {
               className="input-field"
               value={telefono}
               onChange={(e) => setTelefono(e.target.value)}
-              placeholder="+52 55 1234 5678"
               autoComplete="tel"
             />
           </div>
-          <p className="profile-help">Se usa para el cartel de mascota extraviada.</p>
+          <p className="profile-help">
+            Se usa para el cartel de extravío, el modo cuidador y el QR de emergencia.
+          </p>
         </div>
 
         {error && (
@@ -187,6 +256,40 @@ export default function Profile() {
       </form>
 
       <FamilySection />
+
+      {notifications.supported && (
+        <section className="card profile-notifications">
+          <h3 className="card-title">
+            <Bell size={18} aria-hidden="true" /> Recordatorios y alertas
+          </h3>
+          <p className="profile-help">
+            Estado actual: {resumenPendientes.dosisPendientes} dosis pendiente(s) ·{' '}
+            {resumenPendientes.insumosCriticos} insumo(s) con abasto crítico.
+          </p>
+          {notifications.permission === 'granted' ? (
+            <div className="notif-active-row">
+              <span className="profile-success">
+                <CheckCircle2 size={15} aria-hidden="true" /> Notificaciones activadas
+              </span>
+              <button type="button" className="btn btn-ghost" onClick={enviarResumenAhora}>
+                <BellRing size={15} aria-hidden="true" /> Enviar resumen ahora
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="btn btn-ghost"
+              onClick={handleActivarNotificaciones}
+              disabled={notifications.permission === 'denied'}
+            >
+              <Bell size={15} aria-hidden="true" />
+              {notifications.permission === 'denied'
+                ? 'Notificaciones bloqueadas en el navegador'
+                : 'Activar notificaciones en este dispositivo'}
+            </button>
+          )}
+        </section>
+      )}
 
       <section className="card profile-theme">
         <h3 className="card-title" style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
@@ -213,14 +316,16 @@ export default function Profile() {
         {zonaAbierta && (
           <div id="profile-danger-body" className="profile-danger-body">
             <p className="profile-help">
-              Dar de baja una mascota elimina su expediente, rutinas e inventario de forma permanente.
+              Dar de baja una mascota elimina su expediente, rutinas, inventario y enlaces públicos
+              activos de forma permanente. Solo el propietario o el administrador de la familia
+              puede hacerlo.
             </p>
 
-            {pets.length === 0 ? (
-              <p className="profile-help">No tienes mascotas registradas.</p>
+            {mascotasBorrables.length === 0 ? (
+              <p className="profile-help">No tienes mascotas administrables registradas.</p>
             ) : (
               <ul className="profile-danger-list">
-                {pets.map((pet) => (
+                {mascotasBorrables.map((pet) => (
                   <li key={pet.id} className="profile-danger-item">
                     <span className="profile-danger-name">{pet.nombre}</span>
                     <button
@@ -249,8 +354,8 @@ export default function Profile() {
       >
         <form className="form-stack" onSubmit={confirmarEliminar}>
           <p className="profile-danger-warning">
-            Esta acción no se puede deshacer. Se eliminará el expediente completo de{' '}
-            <strong>{petAEliminar?.nombre}</strong>.
+            Esta acción no se puede deshacer. Se eliminará el expediente completo y los enlaces
+            temporales activos de <strong>{petAEliminar?.nombre}</strong>.
           </p>
 
           <div className="input-group">

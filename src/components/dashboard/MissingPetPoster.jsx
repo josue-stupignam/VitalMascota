@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import html2canvas from 'html2canvas';
-import { Download, Gift, MapPin, Megaphone, PawPrint, Phone } from 'lucide-react';
+import { QRCodeCanvas as QRCode } from 'qrcode.react';
+import { Download, Gift, MapPin, Megaphone, PawPrint, Phone, Share2 } from 'lucide-react';
 import Modal from '../ui/Modal';
 import { useUser } from '../../context/UserContext';
 
@@ -12,6 +13,7 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
   const [lugarExtravio, setLugarExtravio] = useState('');
   const [referencias, setReferencias] = useState('');
   const [detalles, setDetalles] = useState('');
+  const [incluirQr, setIncluirQr] = useState(true);
   const [isGenerating, setIsGenerating] = useState(false);
   const [errorExport, setErrorExport] = useState('');
   const [fotoRender, setFotoRender] = useState('');
@@ -59,22 +61,30 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
 
   if (!pet) return null;
 
+  const telefonoLimpio = telefono.replace(/[^\d+]/g, '');
+  const qrContactoUrl = telefonoLimpio ? `tel:${telefonoLimpio}` : '';
+  const soportaCompartir = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
+
+  const generarCanvas = async () => {
+    if (document.fonts?.ready) {
+      await document.fonts.ready;
+    }
+    return html2canvas(posterRef.current, {
+      scale: 2,
+      useCORS: true,
+      allowTaint: true,
+      backgroundColor: '#ffffff',
+      imageTimeout: 15000,
+      logging: false,
+    });
+  };
+
   const handleDownload = async () => {
     if (!posterRef.current) return;
     setIsGenerating(true);
     setErrorExport('');
     try {
-      if (document.fonts?.ready) {
-        await document.fonts.ready;
-      }
-      const canvas = await html2canvas(posterRef.current, {
-        scale: 2,
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: '#ffffff',
-        imageTimeout: 15000,
-        logging: false,
-      });
+      const canvas = await generarCanvas();
       const image = canvas.toDataURL('image/png');
       const link = document.createElement('a');
       link.href = image;
@@ -85,6 +95,39 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
     } catch (err) {
       console.error('Error al generar cartel:', err);
       setErrorExport('No se pudo generar la imagen. Revisa tu conexión e inténtalo de nuevo.');
+    } finally {
+      setIsGenerating(false);
+    }
+  };
+
+  const handleShare = async () => {
+    if (!posterRef.current || !soportaCompartir) return;
+    setIsGenerating(true);
+    setErrorExport('');
+    try {
+      const canvas = await generarCanvas();
+      const blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+      const archivo = blob
+        ? new File([blob], `SE_BUSCA_${pet.nombre.toUpperCase()}.png`, { type: 'image/png' })
+        : null;
+      const texto = `Se busca a ${pet.nombre}. ${
+        lugarExtravio ? `Visto en ${lugarExtravio}. ` : ''
+      }Contacto: ${telefono}`;
+
+      if (archivo && typeof navigator.canShare === 'function' && navigator.canShare({ files: [archivo] })) {
+        await navigator.share({
+          title: `SE BUSCA: ${pet.nombre}`,
+          text: texto,
+          files: [archivo],
+        });
+      } else {
+        await navigator.share({ title: `SE BUSCA: ${pet.nombre}`, text: texto });
+      }
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        console.error('Error al compartir cartel:', err);
+        setErrorExport('No se pudo compartir la imagen. Puedes descargarla en PNG.');
+      }
     } finally {
       setIsGenerating(false);
     }
@@ -166,6 +209,15 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
             onChange={(e) => setDetalles(e.target.value)}
           />
         </div>
+
+        <label className="poster-qr-toggle">
+          <input
+            type="checkbox"
+            checked={incluirQr}
+            onChange={(e) => setIncluirQr(e.target.checked)}
+          />
+          <span>Incluir código QR de llamada rápida en el cartel</span>
+        </label>
 
         <div
           ref={posterRef}
@@ -287,33 +339,44 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
               padding: '10px',
               background: '#ffe5e3',
               borderRadius: '10px',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: '12px',
             }}
           >
-            <p
-              style={{
-                fontSize: '0.75rem',
-                fontWeight: '700',
-                color: '#ff3b30',
-                textTransform: 'uppercase',
-              }}
-            >
-              Si lo has visto o tienes informes llama urgente a:
-            </p>
-            <p
-              style={{
-                fontSize: '1.3rem',
-                fontWeight: '900',
-                color: '#1a1a2e',
-                marginTop: '4px',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-                gap: 6,
-              }}
-            >
-              <Phone size={18} aria-hidden="true" />
-              {telefono || 'Introduce un número'}
-            </p>
+            <div style={{ flex: 1 }}>
+              <p
+                style={{
+                  fontSize: '0.75rem',
+                  fontWeight: '700',
+                  color: '#ff3b30',
+                  textTransform: 'uppercase',
+                }}
+              >
+                Si lo has visto o tienes informes llama urgente a:
+              </p>
+              <p
+                style={{
+                  fontSize: '1.25rem',
+                  fontWeight: '900',
+                  color: '#1a1a2e',
+                  marginTop: '4px',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  gap: 6,
+                }}
+              >
+                <Phone size={18} aria-hidden="true" />
+                {telefono || 'Introduce un número'}
+              </p>
+            </div>
+            {incluirQr && qrContactoUrl && (
+              <div style={{ background: '#ffffff', padding: '4px', borderRadius: '6px' }}>
+                <QRCode value={qrContactoUrl} size={64} level="M" />
+              </div>
+            )}
           </div>
         </div>
 
@@ -323,24 +386,36 @@ export default function MissingPetPoster({ pet, isOpen, onClose }) {
           </p>
         )}
 
-        <button
-          type="button"
-          onClick={handleDownload}
-          disabled={isGenerating || !telefono}
-          className="btn"
-          style={{
-            background: 'var(--color-danger)',
-            color: '#fff',
-            padding: '14px',
-            borderRadius: '12px',
-            fontSize: '1rem',
-            width: '100%',
-            gap: 8,
-          }}
-        >
-          <Download size={18} aria-hidden="true" />
-          {isGenerating ? 'Generando imagen…' : 'Descargar cartel (PNG)'}
-        </button>
+        <div className="poster-actions">
+          <button
+            type="button"
+            onClick={handleDownload}
+            disabled={isGenerating || !telefono}
+            className="btn"
+            style={{
+              background: 'var(--color-danger)',
+              color: '#fff',
+              padding: '14px',
+              borderRadius: '12px',
+              fontSize: '0.95rem',
+              flex: 1,
+              gap: 8,
+            }}
+          >
+            <Download size={18} aria-hidden="true" />
+            {isGenerating ? 'Generando…' : 'Descargar PNG'}
+          </button>
+          {soportaCompartir && (
+            <button
+              type="button"
+              onClick={handleShare}
+              disabled={isGenerating || !telefono}
+              className="btn btn-ghost"
+            >
+              <Share2 size={17} aria-hidden="true" /> Compartir
+            </button>
+          )}
+        </div>
       </div>
     </Modal>
   );

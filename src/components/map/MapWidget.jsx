@@ -1,15 +1,8 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useRef } from 'react';
 import { MapContainer, TileLayer, Marker, Popup, useMap, useMapEvents } from 'react-leaflet';
 import L from 'leaflet';
 import 'leaflet/dist/leaflet.css';
 import '../../styles/map.css';
-
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon-2x.png',
-  iconUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-icon.png',
-  shadowUrl: 'https://unpkg.com/leaflet@1.9.4/dist/images/marker-shadow.png',
-});
 
 const userIcon = L.divIcon({
   className: 'user-marker-dot',
@@ -25,7 +18,15 @@ const clinicIcon = L.divIcon({
   popupAnchor: [0, -26],
 });
 
-function MapController({ userPosition }) {
+const clinicIconSelected = L.divIcon({
+  className: 'clinic-marker-pin clinic-marker-selected',
+  html: '<span class="clinic-pin-glyph selected"></span>',
+  iconSize: [30, 30],
+  iconAnchor: [15, 30],
+  popupAnchor: [0, -30],
+});
+
+function MapController({ userPosition, selectedClinic, markerRefs }) {
   const map = useMap();
 
   useEffect(() => {
@@ -38,6 +39,18 @@ function MapController({ userPosition }) {
       map.setView(userPosition, map.getZoom(), { animate: true });
     }
   }, [map, userPosition]);
+
+  useEffect(() => {
+    if (selectedClinic && Number.isFinite(selectedClinic.lat) && Number.isFinite(selectedClinic.lng)) {
+      map.flyTo([selectedClinic.lat, selectedClinic.lng], Math.max(map.getZoom(), 15), {
+        duration: 0.45,
+      });
+      const marker = markerRefs.current.get(selectedClinic.id);
+      if (marker) {
+        marker.openPopup();
+      }
+    }
+  }, [map, selectedClinic, markerRefs]);
 
   useEffect(() => {
     const alRedimensionar = () => map.invalidateSize();
@@ -59,8 +72,18 @@ function MapClickHandler({ onPickLocation }) {
   return null;
 }
 
-export default function MapWidget({ userPosition, clinicas = [], onPickLocation }) {
+export default function MapWidget({
+  userPosition,
+  clinicas = [],
+  selectedClinicId = null,
+  onSelectClinic = null,
+  onPickLocation,
+}) {
+  const markerRefs = useRef(new Map());
+
   if (!userPosition || !userPosition[0] || !userPosition[1]) return null;
+
+  const selectedClinic = clinicas.find((c) => c.id === selectedClinicId) || null;
 
   return (
     <div className="map-wrapper">
@@ -75,29 +98,61 @@ export default function MapWidget({ userPosition, clinicas = [], onPickLocation 
           url="https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png"
         />
 
-        <MapController userPosition={userPosition} />
+        <MapController
+          userPosition={userPosition}
+          selectedClinic={selectedClinic}
+          markerRefs={markerRefs}
+        />
         <MapClickHandler onPickLocation={onPickLocation} />
 
         <Marker position={userPosition} icon={userIcon}>
-          <Popup>Tu ubicación actual</Popup>
+          <Popup>Punto de búsqueda</Popup>
         </Marker>
 
-        {clinicas.map((c) => (
-          <Marker key={c.id} position={[c.lat, c.lng]} icon={clinicIcon}>
-            <Popup className="clinic-popup">
-              <div>
-                <strong>{c.nombre}</strong>
-                <p>{c.direccion}</p>
-                {c.telefono && c.telefono !== 'Teléfono no disponible' && (
-                  <p>{c.telefono}</p>
-                )}
-                <span className={`clinic-status ${c.abierto === null ? 'unknown' : c.abierto ? 'open' : 'closed'}`}>
-                  {c.abierto === null ? 'Horario no disponible' : c.abierto ? 'Abierto' : 'Cerrado'}
-                </span>
-              </div>
-            </Popup>
-          </Marker>
-        ))}
+        {clinicas.map((c) => {
+          const isSelected = c.id === selectedClinicId;
+          return (
+            <Marker
+              key={c.id}
+              position={[c.lat, c.lng]}
+              icon={isSelected ? clinicIconSelected : clinicIcon}
+              ref={(instance) => {
+                if (instance) {
+                  markerRefs.current.set(c.id, instance);
+                } else {
+                  markerRefs.current.delete(c.id);
+                }
+              }}
+              eventHandlers={{
+                click: () => {
+                  if (onSelectClinic) onSelectClinic(c.id, { fromMap: true });
+                },
+              }}
+            >
+              <Popup className="clinic-popup">
+                <div>
+                  <strong>{c.nombre}</strong>
+                  <p>{c.direccion}</p>
+                  {c.telefono && c.telefono !== 'Teléfono no disponible' && <p>{c.telefono}</p>}
+                  {c.horario && <p>{c.horario}</p>}
+                  <span
+                    className={`clinic-status ${
+                      c.abierto === null ? 'unknown' : c.abierto ? 'open' : 'closed'
+                    }`}
+                  >
+                    {c.abierto === true
+                      ? 'Abierto 24 h'
+                      : c.abierto === false
+                      ? 'Cerrado'
+                      : c.horario
+                      ? 'Confirmar horario'
+                      : 'Horario no disponible'}
+                  </span>
+                </div>
+              </Popup>
+            </Marker>
+          );
+        })}
       </MapContainer>
     </div>
   );
