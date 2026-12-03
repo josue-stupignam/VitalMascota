@@ -80,3 +80,28 @@ export function pesoFueraDeRango(peso, tallaKey) {
   if (max !== null && n > max) return 'alto';
   return 'ok';
 }
+
+const FECHA_ISO = /^\d{4}-\d{2}-\d{2}/;
+
+// Orden cronológico estricto de izquierda (más antiguo) a derecha (más reciente).
+// Los registros antiguos sin fecha ISO (solo mes) quedan primero como línea base.
+export function ordenarHistorialPeso(historial = []) {
+  return (historial || [])
+    .map((item, originalIndex) => ({ ...item, originalIndex }))
+    .sort((a, b) => {
+      const fechaA = typeof a.fecha === 'string' && FECHA_ISO.test(a.fecha) ? a.fecha.slice(0, 10) : '';
+      const fechaB = typeof b.fecha === 'string' && FECHA_ISO.test(b.fecha) ? b.fecha.slice(0, 10) : '';
+
+      if (fechaA && !fechaB) return 1;
+      if (!fechaA && fechaB) return -1;
+      if (fechaA && fechaB && fechaA !== fechaB) {
+        return fechaA.localeCompare(fechaB);
+      }
+
+      const tsA = Number(a.creadoEn) || 0;
+      const tsB = Number(b.creadoEn) || 0;
+      if (tsA !== tsB) return tsA - tsB;
+
+      return a.originalIndex - b.originalIndex;
+    });
+}

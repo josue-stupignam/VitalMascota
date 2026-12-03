@@ -3,7 +3,8 @@ import { Megaphone, Pencil, UserRoundCheck } from 'lucide-react';
 import { usePet } from '../../context/PetContext';
 import { useToast } from '../../context/ToastContext';
 import { getEspecieIcono } from '../../lib/especies';
-import { getTalla } from '../../lib/pets';
+import { getTalla, tallaDesdePeso } from '../../lib/pets';
+import { ordenarHistorialPeso } from '../../lib/medico';
 import { vibrate } from '../../lib/haptics';
 import PetEditModal from './PetEditModal';
 import '../../styles/global.css';
@@ -19,7 +20,12 @@ export default function PetStatusCard({ onOpenPoster, onOpenSitter }) {
 
   const Icono = getEspecieIcono(activePet.especie);
   const avatarUrl = activePet.avatar_url || activePet.foto;
-  const talla = getTalla(activePet.talla);
+  const historialPeso = activePet.medico?.historialPeso || [];
+  const pesoActual =
+    historialPeso.length > 0
+      ? ordenarHistorialPeso(historialPeso)[historialPeso.length - 1].peso
+      : activePet.peso;
+  const talla = getTalla(tallaDesdePeso(pesoActual) || activePet.talla);
   const saludable = activePet.estado !== 'observacion';
 
   const toggleEstado = async () => {
@@ -82,7 +88,7 @@ export default function PetStatusCard({ onOpenPoster, onOpenSitter }) {
           <div className="pet-name">{activePet.nombre}</div>
           <div className="pet-detail">
             {activePet.raza || activePet.especie} • {activePet.edad || 'Edad N/A'}
-            {activePet.peso ? ` • ${activePet.peso} kg` : ''}
+            {pesoActual ? ` • ${pesoActual} kg` : ''}
           </div>
           <div className="pet-badges">
             <button
@@ -95,6 +101,7 @@ export default function PetStatusCard({ onOpenPoster, onOpenSitter }) {
               {saludable ? 'Saludable' : 'En observación'}
             </button>
             <span className="talla-badge">{talla.label}</span>
+            {pesoActual ? <span className="talla-badge">{pesoActual} kg</span> : null}
           </div>
         </div>
       </div>

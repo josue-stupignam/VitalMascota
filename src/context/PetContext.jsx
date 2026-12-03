@@ -174,7 +174,8 @@ export function PetProvider({ children }) {
         vacunas: [],
         cirugias: [],
         registros: [],
-        historialPeso: pesoInicial > 0 ? [{ fecha: hoy, peso: pesoInicial }] : [],
+        historialPeso:
+          pesoInicial > 0 ? [{ fecha: hoy, peso: pesoInicial, creadoEn: Date.now() }] : [],
       };
 
       const newPetData = {

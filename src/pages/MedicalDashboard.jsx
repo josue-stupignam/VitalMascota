@@ -25,6 +25,7 @@ import {
   CATEGORIAS_REGISTRO,
   ESTADOS_REGISTRO,
   normalizarRegistros,
+  ordenarHistorialPeso,
   pesoFueraDeRango,
   registrosPendientes,
 } from '../lib/medico';
@@ -111,9 +112,7 @@ export default function MedicalDashboard() {
   const historialPeso = useMemo(() => medico.historialPeso || [], [medico]);
   const ultimoPeso = useMemo(() => {
     if (historialPeso.length === 0) return activePet?.peso;
-    const ordenado = [...historialPeso].sort((a, b) =>
-      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
-    );
+    const ordenado = ordenarHistorialPeso(historialPeso);
     return ordenado[ordenado.length - 1].peso;
   }, [historialPeso, activePet]);
 
@@ -299,26 +298,25 @@ export default function MedicalDashboard() {
       return;
     }
 
-    const nuevaLista = [...historialPeso, { fecha: pesoData.fecha, peso }].sort((a, b) =>
-      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
-    );
+    const nuevoPunto = { fecha: pesoData.fecha, peso, creadoEn: Date.now() };
+    const nuevaLista = ordenarHistorialPeso([...historialPeso, nuevoPunto]);
     const masReciente = nuevaLista[nuevaLista.length - 1];
     const nuevaTalla = tallaDesdePeso(masReciente.peso);
     const extraPatch = nuevaTalla
       ? { peso: Number(masReciente.peso), talla: nuevaTalla }
-      : null;
+      : { peso: Number(masReciente.peso) };
 
     setGuardando(true);
     try {
       await updateActivePetMedico(
         (prev) => ({
           ...prev,
-          historialPeso: [...(prev.historialPeso || []), { fecha: pesoData.fecha, peso }],
+          historialPeso: [...(prev.historialPeso || []), nuevoPunto],
         }),
         extraPatch
       );
       vibrateSuccess();
-      showToast('Peso registrado y talla sincronizada');
+      showToast('Peso registrado y actualizado en las tarjetas');
       cerrarModal();
     } catch (error) {
       setErrorMsg(error?.message || 'No se pudo guardar. Inténtalo de nuevo.');
@@ -331,9 +329,7 @@ export default function MedicalDashboard() {
     const eliminado = historialPeso[originalIndex];
     if (!eliminado) return;
     const restante = historialPeso.filter((_, idx) => idx !== originalIndex);
-    const ordenado = [...restante].sort((a, b) =>
-      String(a.fecha || a.mes || '').localeCompare(String(b.fecha || b.mes || ''))
-    );
+    const ordenado = ordenarHistorialPeso(restante);
     const masReciente = ordenado[ordenado.length - 1];
     const extraPatch =
       masReciente && tallaDesdePeso(masReciente.peso)
@@ -354,10 +350,22 @@ export default function MedicalDashboard() {
         actionLabel: 'Deshacer',
         onAction: async () => {
           try {
-            await updateActivePetMedico((prev) => ({
-              ...prev,
-              historialPeso: [...(prev.historialPeso || []), eliminado],
-            }));
+            const restaurada = ordenarHistorialPeso([...restante, eliminado]);
+            const ultimoRestaurado = restaurada[restaurada.length - 1];
+            const patchRestaurar =
+              ultimoRestaurado && tallaDesdePeso(ultimoRestaurado.peso)
+                ? {
+                    peso: Number(ultimoRestaurado.peso),
+                    talla: tallaDesdePeso(ultimoRestaurado.peso),
+                  }
+                : null;
+            await updateActivePetMedico(
+              (prev) => ({
+                ...prev,
+                historialPeso: [...(prev.historialPeso || []), eliminado],
+              }),
+              patchRestaurar
+            );
             showToast('Registro de peso restaurado');
           } catch (err) {
             showToast('No se pudo restaurar el peso.', { type: 'error' });
@@ -402,7 +410,7 @@ export default function MedicalDashboard() {
       <div className="no-print">
         <PageHeader
           title="Historial Médico"
-          subtitle={`Expediente de ${activePet.nombre}`}
+          subtitle={`Expediente de ${activePet.nombre}${ultimoPeso ? ` • ${ultimoPeso} kg` : ''}`}
           icon={<Stethoscope size={22} />}
           rightAction={
             <button

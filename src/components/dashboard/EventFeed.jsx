@@ -14,7 +14,7 @@ import {
   Syringe,
 } from 'lucide-react';
 import { usePet } from '../../context/PetContext';
-import { CATEGORIAS_REGISTRO, normalizarRegistros } from '../../lib/medico';
+import { CATEGORIAS_REGISTRO, normalizarRegistros, ordenarHistorialPeso } from '../../lib/medico';
 import { formatearFecha } from '../../lib/fechas';
 import WeightChart from '../medical/WeightChart';
 import '../../styles/global.css';
@@ -60,6 +60,19 @@ export default function EventFeed({ eventos = [] }) {
       esRegistro: true,
     }));
 
+    const dePesos = ordenarHistorialPeso(historial)
+      .reverse()
+      .map((registro, index) => ({
+        id: `peso-${registro.originalIndex ?? index}-${registro.fecha || registro.mes || ''}`,
+        fecha: registro.fecha || '',
+        mensaje: `Peso registrado: ${registro.peso} kg`,
+        detalle: registro.fecha ? 'Control de peso' : registro.mes || 'Control de peso',
+        estado: '',
+        tipo: 'peso',
+        esRegistro: false,
+        esPeso: true,
+      }));
+
     const deEventos = (eventos || []).map((evento, index) => ({
       id: evento.id || `evento-${index}`,
       fecha: evento.fecha || '',
@@ -68,15 +81,16 @@ export default function EventFeed({ eventos = [] }) {
       estado: '',
       tipo: evento.tipo || '',
       esRegistro: false,
+      esPeso: false,
     }));
 
-    return [...deRegistros, ...deEventos].sort((a, b) => {
+    return [...deRegistros, ...dePesos, ...deEventos].sort((a, b) => {
       if (!a.fecha && !b.fecha) return 0;
       if (!a.fecha) return 1;
       if (!b.fecha) return -1;
       return String(b.fecha).localeCompare(String(a.fecha));
     });
-  }, [registros, eventos]);
+  }, [registros, historial, eventos]);
 
   const feedVisible = mostrarTodo ? feed : feed.slice(0, LIMITE_INICIAL);
 
@@ -142,18 +156,22 @@ export default function EventFeed({ eventos = [] }) {
                       </span>
                     )}
                   </div>
-                  {item.esRegistro && (
+                  {(item.esRegistro || item.esPeso) && (
                     <ChevronRight size={15} className="timeline-chevron" aria-hidden="true" />
                   )}
                 </>
               );
 
-              return item.esRegistro ? (
+              return item.esRegistro || item.esPeso ? (
                 <button
                   type="button"
                   key={item.id}
                   className="timeline-item timeline-item-clickable"
-                  onClick={() => abrirExpediente(item.categoria)}
+                  onClick={() =>
+                    item.esPeso
+                      ? navigate('/perfil-medico', { state: { tab: 'peso' } })
+                      : abrirExpediente(item.categoria)
+                  }
                 >
                   {content}
                 </button>

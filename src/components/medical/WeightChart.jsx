@@ -1,14 +1,9 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { AlertTriangle, Scale, Trash2, TrendingDown, TrendingUp, Minus } from 'lucide-react';
 import { getTalla } from '../../lib/pets';
-import { pesoFueraDeRango, rangoSaludable } from '../../lib/medico';
+import { ordenarHistorialPeso, pesoFueraDeRango, rangoSaludable } from '../../lib/medico';
 import { formatearFecha } from '../../lib/fechas';
 import '../../styles/global.css';
-
-function claveOrden(item) {
-  if (item.fecha) return String(item.fecha).slice(0, 10);
-  return item.mes || '';
-}
 
 function etiquetaCorta(item) {
   if (item.fecha) {
@@ -27,19 +22,14 @@ export default function WeightChart({
 }) {
   const claseContenedor = embedded ? 'weight-embed' : 'card';
 
-  const ordenado = useMemo(
-    () =>
-      (historial || [])
-        .map((item, originalIndex) => ({ ...item, originalIndex }))
-        .sort((a, b) => String(claveOrden(a)).localeCompare(String(claveOrden(b)))),
-    [historial]
-  );
+  const ordenado = useMemo(() => ordenarHistorialPeso(historial), [historial]);
+  const ultimoItem = ordenado[ordenado.length - 1];
 
   const [selectedIdx, setSelectedIdx] = useState(() => Math.max(0, ordenado.length - 1));
 
   useEffect(() => {
     setSelectedIdx(Math.max(0, ordenado.length - 1));
-  }, [ordenado.length]);
+  }, [ordenado.length, ultimoItem?.peso, ultimoItem?.fecha]);
 
   if (!ordenado.length) {
     return (

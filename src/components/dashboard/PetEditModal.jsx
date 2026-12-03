@@ -105,7 +105,10 @@ export default function PetEditModal({ isOpen, onClose }) {
         await updateActivePetMedico(
           (prev) => ({
             ...prev,
-            historialPeso: [...(prev.historialPeso || []), { fecha: hoy, peso: nuevoPeso }],
+            historialPeso: [
+              ...(prev.historialPeso || []),
+              { fecha: hoy, peso: nuevoPeso, creadoEn: Date.now() },
+            ],
           }),
           patch
         );
