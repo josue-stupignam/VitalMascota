@@ -51,19 +51,6 @@ export default defineConfig({
             },
           },
           {
-            // Ficha médica pública consultada por QR: se guarda para uso offline
-            urlPattern: /^https:\/\/firestore\.googleapis\.com\/.*/i,
-            handler: 'NetworkFirst',
-            options: {
-              cacheName: 'expediente-medico',
-              networkTimeoutSeconds: 5,
-              expiration: {
-                maxEntries: 30,
-                maxAgeSeconds: 60 * 60 * 24 * 7,
-              },
-            },
-          },
-          {
             urlPattern: /^https:\/\/.*tile\.openstreetmap\.org\/.*/i,
             handler: 'CacheFirst',
             options: {

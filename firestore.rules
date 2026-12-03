@@ -1,0 +1,219 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() {
+      return request.auth != null;
+    }
+
+    function miUid() {
+      return request.auth.uid;
+    }
+
+    function sinOtraFamilia() {
+      return !exists(/databases/$(database)/documents/users/$(miUid()))
+        || get(/databases/$(database)/documents/users/$(miUid())).data.familyId == null
+        || get(/databases/$(database)/documents/users/$(miUid())).data.familyId == miUid();
+    }
+
+    function soyMiembroDe(familyId) {
+      return signedIn()
+        && familyId is string
+        && exists(/databases/$(database)/documents/families/$(familyId))
+        && miUid() in get(/databases/$(database)/documents/families/$(familyId)).data.memberIds;
+    }
+
+    function esAdminDe(familyId) {
+      return signedIn()
+        && familyId is string
+        && exists(/databases/$(database)/documents/families/$(familyId))
+        && get(/databases/$(database)/documents/families/$(familyId)).data.adminId == miUid();
+    }
+
+    function puedoAdministrarMascota(petId) {
+      return signedIn()
+        && petId is string
+        && exists(/databases/$(database)/documents/pets/$(petId))
+        && (
+          get(/databases/$(database)/documents/pets/$(petId)).data.userId == miUid()
+          || soyMiembroDe(get(/databases/$(database)/documents/pets/$(petId)).data.familyId)
+        );
+    }
+
+    function familyIdPermitido(nuevoFamilyId) {
+      return nuevoFamilyId == null
+        || nuevoFamilyId == miUid()
+        || soyMiembroDe(nuevoFamilyId);
+    }
+
+    // ─── Usuarios ────────────────────────────────────────────────────────
+    match /users/{uid} {
+      allow get, list: if signedIn() && miUid() == uid;
+
+      allow create: if signedIn()
+        && miUid() == uid
+        && (!('familyId' in request.resource.data) || familyIdPermitido(request.resource.data.familyId))
+        && (!('role' in request.resource.data) || request.resource.data.role == 'owner');
+
+      allow update: if signedIn() && (
+        (
+          miUid() == uid
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+            'nombre',
+            'telefono',
+            'email',
+            'familyId',
+            'familyMembers',
+            'role',
+            'notificationsEnabled'
+          ])
+          && (!('familyId' in request.resource.data)
+            || request.resource.data.familyId == resource.data.familyId
+            || familyIdPermitido(request.resource.data.familyId))
+          && (!('role' in request.resource.data) || request.resource.data.role == resource.data.role || request.resource.data.role == 'owner')
+        )
+        || (
+          // Un administrador puede sacar a un integrante limpiando su familyId.
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['familyId'])
+          && request.resource.data.familyId == null
+          && resource.data.familyId is string
+          && esAdminDe(resource.data.familyId)
+        )
+      );
+
+      allow delete: if false;
+    }
+
+    // ─── Mascotas ────────────────────────────────────────────────────────
+    match /pets/{petId} {
+      allow get, list: if signedIn() && (
+        resource.data.userId == miUid()
+        || soyMiembroDe(resource.data.familyId)
+      );
+
+      allow create: if signedIn()
+        && request.resource.data.userId == miUid()
+        && (
+          request.resource.data.familyId == miUid()
+          || soyMiembroDe(request.resource.data.familyId)
+        );
+
+      allow update: if signedIn() && (
+        resource.data.userId == miUid()
+        || soyMiembroDe(resource.data.familyId)
+      );
+
+      allow delete: if signedIn() && (
+        resource.data.userId == miUid()
+        || esAdminDe(resource.data.familyId)
+      );
+    }
+
+    // ─── Familias ────────────────────────────────────────────────────────
+    match /families/{familyId} {
+      // Solo los integrantes de la familia pueden leer su documento.
+      allow get, list: if signedIn() && miUid() in resource.data.memberIds;
+
+      allow create: if signedIn()
+        && sinOtraFamilia()
+        && request.resource.data.adminId == miUid()
+        && request.resource.data.inviteCode is string
+        && request.resource.data.inviteCode.size() >= 6
+        && request.resource.data.memberIds == [miUid()]
+        && request.resource.data.members.size() == 1
+        && request.resource.data.members[0].uid == miUid()
+        && request.resource.data.members[0].role == 'admin';
+
+      allow update: if signedIn() && (
+        // El administrador puede regenerar el código, expulsar integrantes o ceder administración al salir.
+        resource.data.adminId == miUid()
+        || (
+          // Un usuario sin otra familia se une demostrando el código de invitación exacto.
+          sinOtraFamilia()
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberIds', 'joinProof'])
+          && request.resource.data.adminId == resource.data.adminId
+          && request.resource.data.inviteCode == resource.data.inviteCode
+          && request.resource.data.joinProof == resource.data.inviteCode + ':' + miUid()
+          && !(miUid() in resource.data.memberIds)
+          && request.resource.data.memberIds.size() == resource.data.memberIds.size() + 1
+          && request.resource.data.memberIds.hasAll(resource.data.memberIds)
+          && miUid() in request.resource.data.memberIds
+          && request.resource.data.members.size() == resource.data.members.size() + 1
+          && request.resource.data.members.hasAll(resource.data.members)
+          && request.resource.data.members[request.resource.data.members.size() - 1].uid == miUid()
+          && request.resource.data.members[request.resource.data.members.size() - 1].role == 'member'
+        )
+        || (
+          // Un integrante no administrador puede salir voluntariamente sin tocar a los demás.
+          request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'memberIds'])
+          && request.resource.data.adminId == resource.data.adminId
+          && request.resource.data.inviteCode == resource.data.inviteCode
+          && miUid() in resource.data.memberIds
+          && !(miUid() in request.resource.data.memberIds)
+          && request.resource.data.memberIds.size() == resource.data.memberIds.size() - 1
+          && resource.data.memberIds.hasAll(request.resource.data.memberIds)
+          && request.resource.data.members.size() == resource.data.members.size() - 1
+          && resource.data.members.hasAll(request.resource.data.members)
+        )
+      );
+
+      allow delete: if signedIn() && resource.data.adminId == miUid();
+    }
+
+    // ─── Índice de códigos de invitación (solo lectura exacta por código) ─
+    match /familyInvites/{code} {
+      allow get: if signedIn();
+      allow list: if false;
+
+      allow create: if signedIn()
+        && request.resource.data.adminId == miUid()
+        && request.resource.data.familyId is string
+        && esAdminDe(request.resource.data.familyId);
+
+      allow update: if false;
+
+      allow delete: if signedIn() && (
+        resource.data.adminId == miUid()
+        || esAdminDe(resource.data.familyId)
+      );
+    }
+
+    // ─── Enlaces temporales de cuidador (expiración validada en servidor) ─
+    match /sitterLinks/{token} {
+      allow get: if resource.data.expiresAt is timestamp
+        && resource.data.expiresAt > request.time;
+      allow list: if false;
+
+      allow create: if signedIn()
+        && puedoAdministrarMascota(request.resource.data.petId)
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(50, 'h');
+
+      allow update, delete: if signedIn()
+        && puedoAdministrarMascota(resource.data.petId);
+    }
+
+    // ─── Enlaces temporales de emergencia QR (autocontenidos) ────────────
+    match /emergencyLinks/{token} {
+      allow get: if resource.data.expiresAt is timestamp
+        && resource.data.expiresAt > request.time;
+      allow list: if false;
+
+      allow create: if signedIn()
+        && puedoAdministrarMascota(request.resource.data.petId)
+        && request.resource.data.expiresAt is timestamp
+        && request.resource.data.expiresAt > request.time
+        && request.resource.data.expiresAt <= request.time + duration.value(50, 'h');
+
+      allow update, delete: if signedIn()
+        && puedoAdministrarMascota(resource.data.petId);
+    }
+
+    // Todo lo demás queda cerrado por defecto.
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

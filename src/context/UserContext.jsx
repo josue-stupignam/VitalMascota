@@ -81,6 +81,18 @@ export function UserProvider({ children }) {
     } catch (error) {
       console.error('No se pudo limpiar la caché local:', error);
     }
+    try {
+      if (typeof window !== 'undefined' && 'caches' in window) {
+        const nombres = await window.caches.keys();
+        await Promise.all(
+          nombres
+            .filter((n) => n === 'expediente-medico' || n === 'vitalmascota-pages')
+            .map((n) => window.caches.delete(n))
+        );
+      }
+    } catch (error) {
+      console.error('No se pudo limpiar la caché del navegador:', error);
+    }
     await signOut(auth);
   }, []);
 

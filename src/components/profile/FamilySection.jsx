@@ -146,8 +146,8 @@ export default function FamilySection() {
                 type="text"
                 className="input-field family-code-input"
                 value={codigo}
-                onChange={(e) => setCodigo(e.target.value.toUpperCase())}
-                maxLength={6}
+                onChange={(e) => setCodigo(e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, ''))}
+                maxLength={8}
                 autoComplete="off"
                 required
               />

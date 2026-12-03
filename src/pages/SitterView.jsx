@@ -1,24 +1,59 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
-import { ArrowLeft, Clock, Eye, Phone, Stethoscope, Utensils } from 'lucide-react';
+import {
+  AlertTriangle,
+  ArrowLeft,
+  CheckSquare,
+  Clock,
+  Eye,
+  Phone,
+  Stethoscope,
+  Utensils,
+} from 'lucide-react';
 import { db } from '../firebaseConfig';
+import { expiraAMilisegundos, horasRestantes } from '../lib/accesos';
 import { getEspecieIcono } from '../lib/especies';
+import { getTodayLocalDate } from '../lib/fechas';
 import { getTalla } from '../lib/pets';
 import { iconoTarea } from '../lib/tareaIconos';
+import { vibrate } from '../lib/haptics';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import '../styles/global.css';
-
-function horasRestantesISO(expiresAt) {
-  const ms = new Date(expiresAt).getTime() - Date.now();
-  if (!Number.isFinite(ms) || ms <= 0) return 0;
-  return Math.ceil(ms / (60 * 60 * 1000));
-}
 
 export default function SitterView() {
   const { token } = useParams();
   const [enlace, setEnlace] = useState(null);
   const [estado, setEstado] = useState('cargando');
+  const [hechasLocal, setHechasLocal] = useState({});
+
+  const hoy = getTodayLocalDate();
+  const storageKey = token ? `vitalmascota_sitter_check_${token}_${hoy}` : '';
+
+  useEffect(() => {
+    if (!storageKey) return;
+    try {
+      const guardado = localStorage.getItem(storageKey);
+      setHechasLocal(guardado ? JSON.parse(guardado) : {});
+    } catch (e) {
+      setHechasLocal({});
+    }
+  }, [storageKey]);
+
+  const toggleLocal = (taskKey) => {
+    vibrate();
+    setHechasLocal((prev) => {
+      const siguiente = { ...prev, [taskKey]: !prev[taskKey] };
+      if (storageKey) {
+        try {
+          localStorage.setItem(storageKey, JSON.stringify(siguiente));
+        } catch (e) {
+          // Storage no disponible
+        }
+      }
+      return siguiente;
+    });
+  };
 
   useEffect(() => {
     let activo = true;
@@ -38,17 +73,23 @@ export default function SitterView() {
         }
 
         const datos = snapshot.data();
-        if (!datos.expiresAt || new Date(datos.expiresAt).getTime() <= Date.now()) {
+        const expiraMs = expiraAMilisegundos(datos.expiresAt);
+        if (!expiraMs || expiraMs <= Date.now()) {
           setEnlace(datos);
           setEstado('expirado');
           return;
         }
 
-        setEnlace(datos);
+        setEnlace({ ...datos, expiraMs });
         setEstado('ok');
       } catch (err) {
-        console.error('Error cargando el enlace de cuidador:', err);
-        if (activo) setEstado('invalido');
+        if (!activo) return;
+        if (err?.code === 'permission-denied') {
+          setEstado('expirado');
+        } else {
+          console.error('Error cargando el enlace de cuidador:', err);
+          setEstado('invalido');
+        }
       }
     };
 
@@ -60,14 +101,15 @@ export default function SitterView() {
 
   if (estado === 'cargando') return <LoadingSpinner message="Cargando perfil para cuidador..." />;
 
-  if (estado !== 'ok') {
+  if (estado !== 'ok' || !enlace) {
     return (
       <main className="page not-found">
         <Clock size={48} className="not-found-icon" />
-        <h1>{estado === 'expirado' ? 'Enlace expirado' : 'Enlace no válido'}</h1>
+        <h1>{estado === 'expirado' ? 'Enlace expirado o revocado' : 'Enlace no válido'}</h1>
         <p>
-          Este acceso temporal de cuidador {estado === 'expirado' ? 'caducó' : 'no existe o fue revocado'}.
-          Solicita al dueño un nuevo enlace de 48 horas.
+          Este acceso temporal de cuidador{' '}
+          {estado === 'expirado' ? 'caducó o fue revocado' : 'no existe'}. Solicita al dueño un
+          nuevo enlace de 48 horas.
         </p>
         <Link to="/login" className="btn btn-primary">
           <ArrowLeft size={16} /> Volver
@@ -77,6 +119,7 @@ export default function SitterView() {
   }
 
   const tareas = enlace.tareas || [];
+  const alergias = Array.isArray(enlace.alergias) ? enlace.alergias : [];
   const contacto = enlace.contacto || {};
   const Icono = getEspecieIcono(enlace.especie);
   const talla = getTalla(enlace.talla);
@@ -86,13 +129,56 @@ export default function SitterView() {
   );
   const otrasTareas = tareas.filter((t) => !tareasComida.includes(t));
   const foto = enlace.petFoto;
+  const totalHechas = tareas.filter((t, idx) => hechasLocal[t.id || `t-${idx}`]).length;
+
+  const renderTareaItem = (t, idx) => {
+    const key = t.id || `t-${idx}`;
+    const marcada = Boolean(hechasLocal[key]);
+    const TareaIcono = iconoTarea(t.tarea);
+    return (
+      <li key={key} className={`task-card ${marcada ? 'task-done' : ''}`}>
+        <label className="task-label">
+          <input
+            type="checkbox"
+            className="task-checkbox"
+            checked={marcada}
+            onChange={() => toggleLocal(key)}
+          />
+          <span className="task-icon">
+            <TareaIcono size={17} />
+          </span>
+          <span className="task-name">
+            {t.tarea}
+            {t.horario ? ` · ${t.horario}` : ''}
+          </span>
+        </label>
+        {t.asignadoA && <span className="task-assignee">{t.asignadoA}</span>}
+      </li>
+    );
+  };
 
   return (
     <main className="page">
       <div className="sitter-banner">
-        <Eye size={16} /> Modo cuidador · solo lectura ·{' '}
-        {horasRestantesISO(enlace.expiresAt)} h restantes
+        <Eye size={16} /> Modo cuidador · solo lectura · {horasRestantes(enlace.expiraMs)} h
+        restantes
       </div>
+
+      {alergias.length > 0 && (
+        <div className="card allergy-alert-box" role="alert">
+          <h3 className="card-title allergy-alert-title">
+            <AlertTriangle size={18} /> Atención: alergias de {enlace.petNombre}
+          </h3>
+          <div className="allergy-tags">
+            {alergias.map((alergia, idx) => (
+              <span key={`${alergia.nombre}-${idx}`} className="allergy-tag">
+                {alergia.nombre}
+                {alergia.detalles ? ` (${alergia.detalles})` : ''}
+              </span>
+            ))}
+          </div>
+        </div>
+      )}
 
       <div className="card pet-status-card">
         <div className="pet-status-header">
@@ -116,6 +202,16 @@ export default function SitterView() {
         </div>
       </div>
 
+      {tareas.length > 0 && (
+        <div className="sitter-checklist-note">
+          <CheckSquare size={15} />
+          <span>
+            Tu avance hoy: <strong>{totalHechas} / {tareas.length}</strong> (se guarda solo en este
+            dispositivo)
+          </span>
+        </div>
+      )}
+
       <div className="card">
         <h3 className="card-title">
           <Utensils size={18} /> Alimentación
@@ -127,19 +223,7 @@ export default function SitterView() {
           </span>
         </div>
         {tareasComida.length > 0 ? (
-          <ul className="task-list">
-            {tareasComida.map((t, idx) => {
-              const TareaIcono = iconoTarea(t.tarea);
-              return (
-                <li key={t.id || idx} className="task-card">
-                  <span className="task-icon">
-                    <TareaIcono size={17} />
-                  </span>
-                  <span className="task-name">{t.tarea}</span>
-                </li>
-              );
-            })}
-          </ul>
+          <ul className="task-list">{tareasComida.map(renderTareaItem)}</ul>
         ) : (
           <p className="empty-state">El dueño no definió rutinas de comida específicas.</p>
         )}
@@ -148,20 +232,7 @@ export default function SitterView() {
       {otrasTareas.length > 0 && (
         <div className="card">
           <h3 className="card-title">Rutinas asignadas</h3>
-          <ul className="task-list">
-            {otrasTareas.map((t, idx) => {
-              const TareaIcono = iconoTarea(t.tarea);
-              return (
-                <li key={t.id || idx} className="task-card">
-                  <span className="task-icon">
-                    <TareaIcono size={17} />
-                  </span>
-                  <span className="task-name">{t.tarea}</span>
-                  {t.asignadoA && <span className="task-assignee">{t.asignadoA}</span>}
-                </li>
-              );
-            })}
-          </ul>
+          <ul className="task-list">{otrasTareas.map(renderTareaItem)}</ul>
         </div>
       )}
 

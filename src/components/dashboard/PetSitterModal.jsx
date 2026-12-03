@@ -1,7 +1,15 @@
-import React, { useState } from 'react';
+import React, { useRef, useState } from 'react';
 import { QRCodeCanvas as QRCode } from 'qrcode.react';
-import { doc, deleteDoc, setDoc } from 'firebase/firestore';
-import { Copy, Link2Off, RefreshCw, Timer, UserRoundCheck } from 'lucide-react';
+import { Timestamp, deleteDoc, doc, setDoc } from 'firebase/firestore';
+import {
+  Copy,
+  Download,
+  Link2Off,
+  RefreshCw,
+  Share2,
+  Timer,
+  UserRoundCheck,
+} from 'lucide-react';
 import Modal from '../ui/Modal';
 import { db } from '../../firebaseConfig';
 import { useUser } from '../../context/UserContext';
@@ -12,19 +20,22 @@ import {
   horasRestantes,
   urlCuidador,
 } from '../../lib/accesos';
+import { normalizarRegistros } from '../../lib/medico';
 import { getPorcionDiaria, getTalla } from '../../lib/pets';
 import { vibrateSuccess } from '../../lib/haptics';
 
 async function borrarEnlace(token) {
+  if (!token) return;
   try {
     await deleteDoc(doc(db, 'sitterLinks', token));
   } catch (err) {
-    console.error('No se pudo borrar el enlace de cuidador:', err);
+    console.warn('No se pudo borrar el enlace de cuidador:', err);
   }
 }
 
 export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
   const { profile } = useUser();
+  const qrWrapperRef = useRef(null);
   const [copiado, setCopiado] = useState(false);
   const [generando, setGenerando] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
@@ -35,11 +46,15 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
   const accesoActivo = accesos[accesos.length - 1];
   const sitterUrl = accesoActivo ? urlCuidador(accesoActivo.token) : '';
   const medico = pet.medico || {};
+  const alergias = normalizarRegistros(medico)
+    .filter((r) => r.categoria === 'Alergia' && r.nombre)
+    .map((r) => ({ nombre: r.nombre, detalles: r.detalles || '' }));
   const alimento = (pet.inventario || []).find(
     (item) => item.tipo === 'alimento' && item.porcionDiaria
   );
   const porcion = alimento?.porcionDiaria || getPorcionDiaria(pet.talla);
   const talla = getTalla(pet.talla);
+  const soportaCompartir = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const crearEnlace = async () => {
     if (!onUpdatePet) return;
@@ -60,10 +75,12 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
         racionNota: alimento
           ? `ración diaria indicada por el dueño (${alimento.nombre})`
           : `ración diaria recomendada para talla ${talla.label}`,
+        alergias,
         tareas: (pet.tareas || []).map((t) => ({
           id: t.id,
           tarea: t.tarea,
           asignadoA: t.asignadoA || '',
+          horario: t.horario || '',
         })),
         contacto: {
           veterinario: medico.veterinario || '',
@@ -71,8 +88,8 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
           telefono: medico.telefono || '',
           telefonoDueno: profile?.telefono || '',
         },
-        creado: new Date().toISOString(),
-        expiresAt: new Date(nuevo.expira).toISOString(),
+        creado: Timestamp.now(),
+        expiresAt: Timestamp.fromMillis(nuevo.expira),
       };
 
       await setDoc(doc(db, 'sitterLinks', nuevo.token), datosEnlace);
@@ -82,7 +99,10 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
 
       const otros = accesosVigentes(pet.accesos).filter((a) => a.tipo !== 'cuidador');
       await onUpdatePet({
-        accesos: [...otros, { token: nuevo.token, tipo: 'cuidador', creado: nuevo.creado, expira: nuevo.expira }],
+        accesos: [
+          ...otros,
+          { token: nuevo.token, tipo: 'cuidador', creado: nuevo.creado, expira: nuevo.expira },
+        ],
       });
       setCopiado(false);
       vibrateSuccess();
@@ -116,18 +136,44 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
     }
   };
 
+  const compartir = async () => {
+    if (!soportaCompartir || !sitterUrl) return;
+    try {
+      await navigator.share({
+        title: `Guía de cuidado de ${pet.nombre}`,
+        text: `Enlace temporal de cuidador para ${pet.nombre} (válido 48 h):`,
+        url: sitterUrl,
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setErrorMsg('No se pudo compartir el enlace.');
+      }
+    }
+  };
+
+  const descargarQr = () => {
+    const canvas = qrWrapperRef.current?.querySelector('canvas');
+    if (!canvas) return;
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = `QR_CUIDADOR_${(pet.nombre || 'MASCOTA').toUpperCase()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
   return (
     <Modal isOpen={isOpen} onClose={onClose} title="Gestión de cuidadores">
       <div className="sitter-modal">
         <p className="sitter-intro">
           Enlace temporal de <strong>solo lectura (48 horas)</strong> para el paseador, guardería o
-          cuidador de <strong>{pet.nombre}</strong>. Muestra únicamente rutinas de cuidado y
-          teléfonos de emergencia, y funciona sin iniciar sesión.
+          cuidador de <strong>{pet.nombre}</strong>. Muestra rutinas, alergias y teléfonos de
+          emergencia, con vencimiento validado en servidor.
         </p>
 
         {accesoActivo ? (
           <div className="sitter-card">
-            <div className="qr-code-wrapper">
+            <div className="qr-code-wrapper" ref={qrWrapperRef}>
               <QRCode value={sitterUrl} size={160} level="M" includeMargin={true} />
             </div>
             <span className="qr-expiry">
@@ -147,6 +193,16 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
                 <RefreshCw size={16} /> Regenerar
               </button>
             </div>
+            <div className="qr-secondary-actions">
+              {soportaCompartir && (
+                <button type="button" className="btn btn-ghost" onClick={compartir}>
+                  <Share2 size={15} /> Compartir
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost" onClick={descargarQr}>
+                <Download size={15} /> Descargar QR
+              </button>
+            </div>
           </div>
         ) : (
           <button
@@ -164,10 +220,10 @@ export default function PetSitterModal({ pet, isOpen, onClose, onUpdatePet }) {
         <div className="sitter-permissions">
           <span className="section-label">El cuidador podrá ver</span>
           <ul>
-            <li>Ración diaria y rutinas de comida</li>
-            <li>Rutinas asignadas (paseo, medicinas)</li>
+            <li>Ración diaria, rutinas de comida y alergias críticas</li>
+            <li>Rutinas asignadas (con lista de chequeo local en su teléfono)</li>
             <li>Teléfonos del dueño y de la veterinaria</li>
-            <li>No puede editar ni borrar ningún dato</li>
+            <li>No puede editar ni borrar ningún dato de tu cuenta</li>
           </ul>
         </div>
 

@@ -5,6 +5,11 @@ export function generarToken() {
   if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
     return crypto.randomUUID();
   }
+  const bytes = new Uint8Array(16);
+  if (typeof crypto !== 'undefined' && typeof crypto.getRandomValues === 'function') {
+    crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  }
   return `${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
 }
 
@@ -18,14 +23,6 @@ export function crearAcceso(tipo, horas) {
   };
 }
 
-export function accesoValido(accesos, token, tipo) {
-  if (!token || !Array.isArray(accesos)) return false;
-  const acceso = accesos.find((a) => a.token === token);
-  if (!acceso) return false;
-  if (tipo && acceso.tipo !== tipo) return false;
-  return Number(acceso.expira) > Date.now();
-}
-
 export function accesosVigentes(accesos) {
   if (!Array.isArray(accesos)) return [];
   return accesos.filter((a) => Number(a.expira) > Date.now());
@@ -37,8 +34,17 @@ export function horasRestantes(expira) {
   return Math.ceil(ms / (60 * 60 * 1000));
 }
 
-export function urlEmergencia(petId, token) {
-  return `${window.location.origin}/emergencia/${petId}?token=${token}`;
+export function expiraAMilisegundos(expiresAt) {
+  if (!expiresAt) return 0;
+  if (typeof expiresAt.toMillis === 'function') return expiresAt.toMillis();
+  if (typeof expiresAt.seconds === 'number') return expiresAt.seconds * 1000;
+  if (typeof expiresAt === 'number') return expiresAt;
+  const ms = new Date(expiresAt).getTime();
+  return Number.isFinite(ms) ? ms : 0;
+}
+
+export function urlEmergencia(token) {
+  return `${window.location.origin}/emergencia/${token}`;
 }
 
 export function urlCuidador(token) {

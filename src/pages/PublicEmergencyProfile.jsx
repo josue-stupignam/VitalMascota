@@ -1,79 +1,82 @@
 import React, { useEffect, useState } from 'react';
 import { Link, useParams, useSearchParams } from 'react-router-dom';
 import { doc, getDoc } from 'firebase/firestore';
-import CryptoJS from 'crypto-js';
 import {
+  AlertTriangle,
   ArrowLeft,
   Clock,
-  Phone,
   ClipboardList,
+  Phone,
   ShieldAlert,
   Stethoscope,
 } from 'lucide-react';
 import { db } from '../firebaseConfig';
-import { CRYPTO_SECRET } from '../lib/cryptoSecret';
-import { accesoValido } from '../lib/accesos';
+import { expiraAMilisegundos, horasRestantes } from '../lib/accesos';
 import { getEspecieIcono } from '../lib/especies';
 import { getTalla } from '../lib/pets';
-import { normalizarRegistros } from '../lib/medico';
 import LoadingSpinner from '../components/ui/LoadingSpinner';
 import WeightChart from '../components/medical/WeightChart';
 import '../styles/global.css';
 
-const decryptData = (ciphertext) => {
-  if (!ciphertext) return {};
-  try {
-    const bytes = CryptoJS.AES.decrypt(ciphertext, CRYPTO_SECRET);
-    const texto = bytes.toString(CryptoJS.enc.Utf8);
-    if (!texto) return null;
-    return JSON.parse(texto);
-  } catch (e) {
-    console.error('No se pudo descifrar el expediente público:', e);
-    return null;
-  }
-};
-
 export default function PublicEmergencyProfile() {
-  const { petId } = useParams();
+  const { token: tokenParam } = useParams();
   const [searchParams] = useSearchParams();
-  const token = searchParams.get('token');
-  const [pet, setPet] = useState(null);
-  const [loading, setLoading] = useState(true);
-  const [autorizado, setAutorizado] = useState(false);
-  const [errorCifrado, setErrorCifrado] = useState(false);
+  const token = searchParams.get('token') || tokenParam;
+  const [ficha, setFicha] = useState(null);
+  const [estado, setEstado] = useState('cargando');
 
   useEffect(() => {
-    const fetchPet = async () => {
+    let activo = true;
+
+    const fetchFicha = async () => {
+      if (!token) {
+        setEstado('invalido');
+        return;
+      }
       try {
-        const petDoc = await getDoc(doc(db, 'pets', petId));
-        if (petDoc.exists()) {
-          const raw = petDoc.data();
-          const medicoData = raw.medico
-            ? typeof raw.medico === 'string'
-              ? decryptData(raw.medico)
-              : raw.medico
-            : {};
-          setErrorCifrado(Boolean(raw.medico) && medicoData === null);
-          setPet({ id: petDoc.id, ...raw, medico: medicoData || {} });
-          setAutorizado(accesoValido(raw.accesos, token, 'emergencia'));
+        const snap = await getDoc(doc(db, 'emergencyLinks', token));
+        if (!activo) return;
+
+        if (!snap.exists()) {
+          setEstado('invalido');
+          return;
         }
+
+        const datos = snap.data();
+        const expiraMs = expiraAMilisegundos(datos.expiresAt);
+        if (!expiraMs || expiraMs <= Date.now()) {
+          setEstado('expirado');
+          return;
+        }
+
+        setFicha({ id: snap.id, ...datos, expiraMs });
+        setEstado('ok');
       } catch (err) {
-        console.error('Error al obtener perfil público de emergencia:', err);
-      } finally {
-        setLoading(false);
+        if (!activo) return;
+        if (err?.code === 'permission-denied') {
+          setEstado('expirado');
+        } else {
+          console.error('Error al obtener ficha pública de emergencia:', err);
+          setEstado('invalido');
+        }
       }
     };
 
-    fetchPet();
-  }, [petId, token]);
+    fetchFicha();
+    return () => {
+      activo = false;
+    };
+  }, [token]);
 
-  if (loading) return <LoadingSpinner message="Cargando ficha médica de emergencia..." />;
+  if (estado === 'cargando') {
+    return <LoadingSpinner message="Cargando ficha médica de emergencia..." />;
+  }
 
-  if (!pet || !autorizado) {
+  if (estado !== 'ok' || !ficha) {
     return (
       <main className="page not-found">
         <Clock size={48} className="not-found-icon" />
-        <h1>Enlace no válido o expirado</h1>
+        <h1>{estado === 'expirado' ? 'Enlace expirado o revocado' : 'Enlace no válido'}</h1>
         <p>
           Esta ficha de emergencia solo se abre con un enlace vigente generado por el dueño. Pide
           un nuevo código QR o solicita el acceso directamente.
@@ -85,43 +88,55 @@ export default function PublicEmergencyProfile() {
     );
   }
 
-  const { medico = {} } = pet;
-  const Icono = getEspecieIcono(pet.especie);
-  const talla = getTalla(pet.talla);
-  const registros = normalizarRegistros(medico);
+  const contacto = ficha.contacto || {};
+  const Icono = getEspecieIcono(ficha.especie);
+  const talla = getTalla(ficha.talla);
+  const registros = Array.isArray(ficha.registros) ? ficha.registros : [];
+  const alergias = registros.filter((r) => r.categoria === 'Alergia');
+  const restantes = horasRestantes(ficha.expiraMs);
 
   return (
     <main className="page">
       <div className="emergency-banner">
-        <ShieldAlert size={18} /> Ficha médica de emergencia • Acceso de solo lectura
+        <ShieldAlert size={18} /> Ficha médica de emergencia • Solo lectura • {restantes} h
+        restantes
       </div>
 
-      {errorCifrado && (
-        <p className="form-error">
-          El expediente médico está cifrado y no se pudo leer en este dispositivo. Muestra esta
-          pantalla al veterinario y contacta al dueño para confirmar alergias y tratamientos.
-        </p>
+      {alergias.length > 0 && (
+        <div className="card allergy-alert-box" role="alert">
+          <h3 className="card-title allergy-alert-title">
+            <AlertTriangle size={18} /> Alergias registradas
+          </h3>
+          <div className="allergy-tags">
+            {alergias.map((alergia) => (
+              <span key={alergia.id} className="allergy-tag">
+                {alergia.nombre}
+              </span>
+            ))}
+          </div>
+        </div>
       )}
 
       <div className="card pet-status-card">
         <div className="pet-status-header">
-          {pet.avatar_url || pet.foto ? (
-            <img src={pet.avatar_url || pet.foto} alt={pet.nombre} className="pet-avatar" />
+          {ficha.petFoto ? (
+            <img src={ficha.petFoto} alt={ficha.petNombre} className="pet-avatar" />
           ) : (
             <div className="pet-avatar pet-avatar-icon">
               <Icono size={34} />
             </div>
           )}
           <div className="pet-status-info">
-            <h1 className="pet-name">{pet.nombre}</h1>
+            <h1 className="pet-name">{ficha.petNombre}</h1>
             <p className="pet-detail">
-              {pet.raza || pet.especie} • {pet.sexo || 'Sin dato'} • {pet.edad || 'Edad N/A'}
+              {ficha.raza || ficha.especie} • {ficha.sexo || 'Sin dato'} •{' '}
+              {ficha.edad || 'Edad N/A'}
             </p>
             <div className="pet-badges">
               <span className="talla-badge">{talla.label}</span>
-              {pet.peso ? <span className="talla-badge">{pet.peso} kg</span> : null}
-              {pet.microchip ? (
-                <span className="talla-badge">Chip {pet.microchip}</span>
+              {ficha.peso ? <span className="talla-badge">{ficha.peso} kg</span> : null}
+              {ficha.microchip ? (
+                <span className="talla-badge">Chip {ficha.microchip}</span>
               ) : null}
             </div>
           </div>
@@ -130,21 +145,45 @@ export default function PublicEmergencyProfile() {
 
       <div className="card">
         <h3 className="card-title">
-          <Stethoscope size={18} /> Contactos de cabecera
+          <Stethoscope size={18} /> Contactos de emergencia
         </h3>
-        {medico.veterinario && <p><strong>Veterinario:</strong> {medico.veterinario}</p>}
-        {medico.clinica && <p><strong>Clínica:</strong> {medico.clinica}</p>}
-        {medico.telefono && (
+        {contacto.veterinario && (
           <p>
-            <strong>Teléfono:</strong>{' '}
-            <a href={`tel:${medico.telefono}`} className="link-phone">
-              <Phone size={14} /> {medico.telefono}
+            <strong>Veterinario:</strong> {contacto.veterinario}
+          </p>
+        )}
+        {contacto.clinica && (
+          <p>
+            <strong>Clínica:</strong> {contacto.clinica}
+          </p>
+        )}
+        {contacto.telefono && (
+          <p>
+            <strong>Veterinaria:</strong>{' '}
+            <a href={`tel:${contacto.telefono}`} className="link-phone">
+              <Phone size={14} /> {contacto.telefono}
             </a>
           </p>
         )}
-        {medico.proximaCita && (
-          <p><strong>Próxima cita:</strong> {medico.proximaCita}</p>
+        {contacto.telefonoDueno && (
+          <p>
+            <strong>Dueño:</strong>{' '}
+            <a href={`tel:${contacto.telefonoDueno}`} className="link-phone">
+              <Phone size={14} /> {contacto.telefonoDueno}
+            </a>
+          </p>
         )}
+        {contacto.proximaCita && (
+          <p>
+            <strong>Próxima cita:</strong> {contacto.proximaCita}
+          </p>
+        )}
+        {!contacto.veterinario &&
+          !contacto.clinica &&
+          !contacto.telefono &&
+          !contacto.telefonoDueno && (
+            <p className="empty-state">No se registraron contactos para esta ficha.</p>
+          )}
       </div>
 
       {registros.length > 0 && (
@@ -154,7 +193,7 @@ export default function PublicEmergencyProfile() {
           </h3>
           <ul className="allergy-list">
             {[...registros]
-              .sort((a, b) => String(b.fecha).localeCompare(String(a.fecha)))
+              .sort((a, b) => String(b.fecha || '').localeCompare(String(a.fecha || '')))
               .map((registro) => (
                 <li key={registro.id} className="allergy-item">
                   <strong>
@@ -178,10 +217,10 @@ export default function PublicEmergencyProfile() {
         </div>
       )}
 
-      <WeightChart historial={medico.historialPeso || []} tallaKey={pet.talla} />
+      <WeightChart historial={ficha.historialPeso || []} tallaKey={ficha.talla} />
 
       <div className="public-footer">
-        <p>Datos cifrados y compartidos de forma segura por VitalMascota.</p>
+        <p>Acceso temporal de solo lectura compartido de forma segura por VitalMascota.</p>
         <Link to="/login" className="btn btn-ghost">
           <ArrowLeft size={16} /> Volver
         </Link>

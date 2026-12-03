@@ -1,9 +1,13 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { QRCodeCanvas as QRCode } from 'qrcode.react';
-import { Copy, RefreshCw, ShieldCheck, Timer, X } from 'lucide-react';
+import { Timestamp, deleteDoc, doc, setDoc } from 'firebase/firestore';
+import { Copy, Download, RefreshCw, Share2, ShieldCheck, Timer, X } from 'lucide-react';
 import Modal from '../ui/Modal';
+import { db } from '../../firebaseConfig';
 import { getEspecieIcono } from '../../lib/especies';
+import { normalizarRegistros } from '../../lib/medico';
 import { usePet } from '../../context/PetContext';
+import { useUser } from '../../context/UserContext';
 import {
   HORAS_EMERGENCIA,
   accesosVigentes,
@@ -14,12 +18,24 @@ import {
 import { vibrateSuccess } from '../../lib/haptics';
 import '../../styles/global.css';
 
+async function borrarEnlaceEmergencia(token) {
+  if (!token) return;
+  try {
+    await deleteDoc(doc(db, 'emergencyLinks', token));
+  } catch (err) {
+    console.warn('No se pudo borrar el enlace de emergencia anterior:', err);
+  }
+}
+
 export default function QREmergencyModal({ isOpen, onClose }) {
   const { activePet, updatePet } = usePet();
+  const { profile } = useUser();
+  const qrWrapperRef = useRef(null);
   const [horas, setHoras] = useState(48);
   const [token, setToken] = useState('');
   const [copiado, setCopiado] = useState(false);
   const [generando, setGenerando] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
 
   useEffect(() => {
     if (!isOpen || !activePet) return;
@@ -28,19 +44,52 @@ export default function QREmergencyModal({ isOpen, onClose }) {
     );
     setToken(vigentes.length > 0 ? vigentes[vigentes.length - 1].token : '');
     setCopiado(false);
+    setErrorMsg('');
   }, [isOpen, activePet]);
 
   if (!activePet) return null;
 
   const Icono = getEspecieIcono(activePet.especie);
-  const publicUrl = token ? urlEmergencia(activePet.id, token) : '';
+  const publicUrl = token ? urlEmergencia(token) : '';
   const accesoActual = accesosVigentes(activePet.accesos).find((a) => a.token === token);
   const restantes = accesoActual ? horasRestantes(accesoActual.expira) : 0;
+  const medico = activePet.medico || {};
+  const soportaCompartir = typeof navigator !== 'undefined' && typeof navigator.share === 'function';
 
   const generar = async (horasElegidas) => {
     setGenerando(true);
+    setErrorMsg('');
     try {
       const nuevo = crearAcceso('emergencia', horasElegidas);
+      const previos = accesosVigentes(activePet.accesos).filter((a) => a.tipo === 'emergencia');
+      const snapshot = {
+        token: nuevo.token,
+        petId: activePet.id,
+        petNombre: activePet.nombre,
+        petFoto: activePet.avatar_url || activePet.foto || '',
+        especie: activePet.especie || '',
+        raza: activePet.raza || '',
+        sexo: activePet.sexo || '',
+        edad: activePet.edad || '',
+        peso: activePet.peso || 0,
+        talla: activePet.talla || 'mediana',
+        microchip: medico.microchip || activePet.microchip || '',
+        contacto: {
+          veterinario: medico.veterinario || '',
+          clinica: medico.clinica || '',
+          telefono: medico.telefono || '',
+          proximaCita: medico.proximaCita || '',
+          telefonoDueno: profile?.telefono || '',
+        },
+        registros: normalizarRegistros(medico),
+        historialPeso: medico.historialPeso || [],
+        creado: Timestamp.now(),
+        expiresAt: Timestamp.fromMillis(nuevo.expira),
+      };
+
+      await setDoc(doc(db, 'emergencyLinks', nuevo.token), snapshot);
+      await Promise.all(previos.map((a) => borrarEnlaceEmergencia(a.token)));
+
       const otros = accesosVigentes(activePet.accesos).filter(
         (a) => a.tipo !== 'emergencia'
       );
@@ -49,6 +98,7 @@ export default function QREmergencyModal({ isOpen, onClose }) {
       vibrateSuccess();
     } catch (err) {
       console.error('Error al generar el acceso de emergencia:', err);
+      setErrorMsg('No se pudo generar el enlace seguro. Revisa tu conexión e inténtalo de nuevo.');
     } finally {
       setGenerando(false);
     }
@@ -60,7 +110,46 @@ export default function QREmergencyModal({ isOpen, onClose }) {
       setCopiado(true);
       setTimeout(() => setCopiado(false), 2200);
     } catch (err) {
-      console.error('No se pudo copiar el enlace:', err);
+      setErrorMsg('No se pudo copiar. Selecciona el enlace manualmente.');
+    }
+  };
+
+  const compartir = async () => {
+    if (!soportaCompartir || !publicUrl) return;
+    try {
+      await navigator.share({
+        title: `Ficha médica de emergencia — ${activePet.nombre}`,
+        text: `Expediente médico temporal de ${activePet.nombre} (válido ${restantes} h):`,
+        url: publicUrl,
+      });
+    } catch (err) {
+      if (err?.name !== 'AbortError') {
+        setErrorMsg('No se pudo compartir el enlace.');
+      }
+    }
+  };
+
+  const descargarQr = () => {
+    const canvas = qrWrapperRef.current?.querySelector('canvas');
+    if (!canvas) return;
+    const link = document.createElement('a');
+    link.href = canvas.toDataURL('image/png');
+    link.download = `QR_EMERGENCIA_${(activePet.nombre || 'MASCOTA').toUpperCase()}.png`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+  };
+
+  const revocar = async () => {
+    setErrorMsg('');
+    try {
+      await borrarEnlaceEmergencia(token);
+      const otros = accesosVigentes(activePet.accesos).filter((a) => a.token !== token);
+      await updatePet({ accesos: otros });
+      setToken('');
+    } catch (err) {
+      console.error('Error al revocar el acceso de emergencia:', err);
+      setErrorMsg('No se pudo revocar el acceso. Inténtalo de nuevo.');
     }
   };
 
@@ -83,14 +172,22 @@ export default function QREmergencyModal({ isOpen, onClose }) {
           <p>
             {activePet.raza || activePet.especie} • {activePet.edad || 'Edad no especificada'}
           </p>
-          {activePet.microchip && <p className="qr-chip">Microchip: {activePet.microchip}</p>}
+          {(medico.microchip || activePet.microchip) && (
+            <p className="qr-chip">Microchip: {medico.microchip || activePet.microchip}</p>
+          )}
         </div>
+
+        {errorMsg && (
+          <p className="form-error" role="alert">
+            {errorMsg}
+          </p>
+        )}
 
         {!token ? (
           <>
             <p className="qr-instruction">
-              Elige cuánto tiempo estará disponible la ficha médica pública. Pasado ese plazo el
-              enlace deja de funcionar automáticamente.
+              Elige cuánto tiempo estará disponible la ficha médica pública. Al vencer el plazo, el
+              servidor bloquea el acceso automáticamente.
             </p>
             <div className="segmented">
               {HORAS_EMERGENCIA.map((h) => (
@@ -115,7 +212,7 @@ export default function QREmergencyModal({ isOpen, onClose }) {
           </>
         ) : (
           <>
-            <div className="qr-code-wrapper">
+            <div className="qr-code-wrapper" ref={qrWrapperRef}>
               <QRCode value={publicUrl} size={180} level="H" includeMargin={true} />
             </div>
 
@@ -124,8 +221,8 @@ export default function QREmergencyModal({ isOpen, onClose }) {
             </span>
 
             <p className="qr-instruction">
-              Escanea para abrir el expediente médico de emergencia sin iniciar sesión. El acceso es
-              de solo lectura.
+              Escanea para abrir la ficha médica de emergencia sin iniciar sesión. Solo comparte
+              datos clínicos y de contacto, nunca tu cuenta.
             </p>
 
             <div className="qr-url">{publicUrl}</div>
@@ -144,14 +241,21 @@ export default function QREmergencyModal({ isOpen, onClose }) {
               </button>
             </div>
 
+            <div className="qr-secondary-actions">
+              {soportaCompartir && (
+                <button type="button" className="btn btn-ghost" onClick={compartir}>
+                  <Share2 size={15} /> Compartir
+                </button>
+              )}
+              <button type="button" className="btn btn-ghost" onClick={descargarQr}>
+                <Download size={15} /> Descargar QR
+              </button>
+            </div>
+
             <button
               type="button"
               className="btn btn-ghost qr-revoke"
-              onClick={async () => {
-                const otros = accesosVigentes(activePet.accesos).filter((a) => a.token !== token);
-                await updatePet({ accesos: otros });
-                setToken('');
-              }}
+              onClick={revocar}
             >
               <X size={16} /> Revocar este acceso
             </button>

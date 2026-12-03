@@ -4,6 +4,7 @@ import { db } from '../firebaseConfig';
 import { useAuth } from './AuthContext';
 import { useUser } from './UserContext';
 import {
+  asegurarInvitacion,
   cargarFamilia,
   crearFamilia,
   expulsarMiembro,
@@ -21,12 +22,14 @@ export function FamilyProvider({ children }) {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
 
-  const familyId = profile?.familyId || null;
+  const familyId =
+    profile?.familyId && user && profile.familyId !== user.uid ? profile.familyId : null;
 
   useEffect(() => {
     if (!user || !familyId) {
       setFamily(null);
       setLoading(false);
+      setError('');
       return undefined;
     }
 
@@ -35,12 +38,25 @@ export function FamilyProvider({ children }) {
     const unsubscribe = onSnapshot(
       doc(db, 'families', familyId),
       (snapshot) => {
-        setFamily(snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null);
+        const data = snapshot.exists() ? { id: snapshot.id, ...snapshot.data() } : null;
+        setFamily(data);
         setLoading(false);
+        if (data && data.adminId === user.uid && data.inviteCode) {
+          asegurarInvitacion({
+            familyId: data.id,
+            adminId: user.uid,
+            inviteCode: data.inviteCode,
+          });
+        }
       },
       (err) => {
-        console.error('Error obteniendo la familia:', err);
-        setError('No se pudo cargar la familia.');
+        if (err?.code === 'permission-denied') {
+          setFamily(null);
+          setError('');
+        } else {
+          console.error('Error obteniendo la familia:', err);
+          setError('No se pudo cargar la familia.');
+        }
         setLoading(false);
       }
     );
@@ -53,6 +69,9 @@ export function FamilyProvider({ children }) {
 
   const crear = async () => {
     if (!user) return null;
+    if (familyId) {
+      throw new Error('Ya perteneces a una familia. Sal de ella antes de crear otra.');
+    }
     setError('');
     const resultado = await crearFamilia({
       uid: user.uid,
@@ -66,7 +85,7 @@ export function FamilyProvider({ children }) {
 
   const unirse = async (codigo) => {
     if (!user) return null;
-    if (familyId && user && familyId !== user.uid) {
+    if (familyId) {
       throw new Error('Ya perteneces a una familia. Sal de ella antes de unirte a otra.');
     }
     setError('');
@@ -82,8 +101,11 @@ export function FamilyProvider({ children }) {
   };
 
   const regenerar = async () => {
-    if (!family) return null;
-    const codigo = await regenerarCodigo(family.id);
+    if (!family || !user) return null;
+    const codigo = await regenerarCodigo(family.id, {
+      uid: user.uid,
+      codigoAnterior: family.inviteCode,
+    });
     setFamily((prev) => (prev ? { ...prev, inviteCode: codigo } : prev));
     return codigo;
   };
